@@ -21,6 +21,12 @@ export class AudioOnsetsPanel {
     try { const backend = this.backend(), info = await backend.call(action); if (info) this.statusText = info.ready ? t('audio-onsets.s5bf1ec3', { p0: info.engine === 'mapper' ? 'Mapperatorinator · PyTorch ' + info.torch : 'DDC ' + info.version, p1: info.cuda ? t('audio-onsets.scdfcf6d') : 'CPU', p2: info.pythonPath }) : info.message; }
     finally { this.configuring = false; this.render(); }
   }
+  async probeLayout() {
+    if (this.configuring) return; this.configuring = true; this.statusText = t('audio-layout.s1a5c8f3'); this.render();
+    try { const info = await this.onsets.layout.probe(this.onsets.options); this.statusText = info.message; }
+    catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); }
+    finally { this.configuring = false; this.render(); }
+  }
   async probeNoteforge() {
     if (this.configuring) return; this.configuring = true; this.statusText = t('audio-noteforge.s9b3d1f7'); this.render();
     try { const info = await this.onsets.noteforge.probe(this.onsets.options); this.statusText = info.ready ? t('audio-noteforge.s0e5b7a2') : t('audio-noteforge.s4f9c1d6', { p0: info.message ?? '' }); }
@@ -61,6 +67,12 @@ export class AudioOnsetsPanel {
         const label = node('label', t('audio-noteforge.s5f1d8b3'), 'field'), input = node('input'); input.type = 'number'; input.min = .1; input.max = 60; input.step = .1; input.value = onsets.options.noteforgeLevel; input.setAttribute('aria-label', t('audio-noteforge.s5f1d8b3')); input.disabled = onsets.busy; input.onchange = () => { try { this.setting('noteforgeLevel', Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
       const samplesLabel = node('label', t('audio-noteforge.s2a6e4c9'), 'field'), samples = node('input'); samples.type = 'number'; samples.min = 1; samples.max = 16; samples.step = 1; samples.value = onsets.options.noteforgeSamples; samples.setAttribute('aria-label', t('audio-noteforge.s2a6e4c9')); samples.disabled = onsets.busy; samples.onchange = () => { try { this.setting('noteforgeSamples', Number(samples.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; samplesLabel.append(samples); this.host.append(samplesLabel);
+      const layoutLabel = node('label', t('audio-layout.s4a7c1e9'), 'field'), layoutBox = node('input'); layoutBox.type = 'checkbox'; layoutBox.checked = Boolean(onsets.options.layoutEnabled); layoutBox.disabled = onsets.busy || this.configuring; layoutBox.setAttribute('aria-label', t('audio-layout.s4a7c1e9')); layoutBox.onchange = () => { try { this.setting('layoutEnabled', layoutBox.checked); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; layoutLabel.append(layoutBox); this.host.append(layoutLabel);
+      if (onsets.options.layoutEnabled) {
+        const urlLabel = node('label', t('audio-layout.s3b6d9a1'), 'field'), url = node('input'); url.type = 'text'; url.value = onsets.options.layoutUrl ?? ''; url.setAttribute('aria-label', t('audio-layout.s3b6d9a1')); url.disabled = onsets.busy || this.configuring; url.onchange = () => { try { this.setting('layoutUrl', url.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; urlLabel.append(url); this.host.append(urlLabel);
+        const controls = node('div', '', 'audio-source-actions'), probe = this.button(t('audio-layout.s7f2b5c8'), () => this.probeLayout()); probe.disabled = this.configuring; controls.append(probe); this.host.append(controls);
+        this.host.append(node('p', t('audio-layout.s2e9a4d6'), 'hint'));
+      }
     }
     for (const [name, text, min, max, step] of [['minConfidence', t('audio-onsets.s627216b'), 0, 1, .01], ['minGap', t('audio-onsets.s2557401'), .02, 2, .01]]) {
       if ((isMapper || isNoteforge) && name === 'minConfidence') continue;
@@ -83,7 +95,7 @@ export class AudioOnsetsPanel {
     }
     const controls = node('div', '', 'audio-source-actions'), analyze = this.button(onsets.busy ? t('audio-onsets.sed40b99') : t('audio-onsets.s0ddbe76'), () => this.analyze()); analyze.disabled = this.configuring || !this.sources.original; controls.append(analyze, this.button(t('audio-onsets.s143d8ea'), () => { onsets.clearPreview(); this.statusText = ''; })); this.host.append(controls);
     const insertRow = node('div', '', 'audio-source-actions'), positionLabel = node('label', t('audio-noteforge.s7d2c5b8'), 'field'), position = node('input'); position.type = 'number'; position.step = 10; position.value = this.positionX; position.setAttribute('aria-label', t('audio-noteforge.s7d2c5b8')); position.disabled = onsets.busy; position.onchange = () => { this.positionX = Number(position.value) || 0; };
-    const insert = this.button(t('audio-noteforge.s6e8b2d4'), async () => { if (!onsets.preview) throw Error(t('audio-noteforge.s3d1a7e5')); const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX }); this.statusText = t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped }); });
+    const insert = this.button(t('audio-noteforge.s6e8b2d4'), async () => { if (!onsets.preview) throw Error(t('audio-noteforge.s3d1a7e5')); const xs = onsets.options.layoutEnabled ? await onsets.layoutPeaks(onsets.preview.peaks) : null; const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs }); this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped }); });
     insert.disabled = onsets.busy || !onsets.preview; positionLabel.append(position); insertRow.append(insert, positionLabel); this.host.append(insertRow);
     this.message = node('p', '', 'hint audio-onsets-status'); this.message.setAttribute('role', 'status'); this.host.append(this.message); this.progress();
   }

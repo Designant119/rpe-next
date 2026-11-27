@@ -1,0 +1,57 @@
+import { t } from '../i18n.mjs';
+import { mapperTiming } from './audio-mapper.mjs';
+
+// NoteForge r5 通过本机 HTTP 服务生成节奏草稿。这里是编辑器侧的配置、校验和选峰。
+export const NOTEFORGE_DEFAULTS = Object.freeze({
+  noteforgeUrl: 'http://127.0.0.1:8808',
+  noteforgeToken: '',
+  noteforgeMode: 'phira',
+  noteforgeLevel: 6.5,
+  noteforgeSamples: 8,
+});
+
+export const NOTEFORGE_MODES = Object.freeze([
+  { id: 'phira', name: 'Phira' },
+  { id: 'mania_4k', name: 'osu!mania 4K' },
+]);
+
+const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
+
+export function normalizeNoteforgeUrl(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) throw Error(t('audio-noteforge.s1b3c7f2'));
+  let url;
+  try { url = new URL(text); } catch { throw Error(t('audio-noteforge.s1b3c7f2')); }
+  if (!['http:', 'https:'].includes(url.protocol)) throw Error(t('audio-noteforge.s1b3c7f2'));
+  return url.origin + url.pathname.replace(/\/+$/u, '');
+}
+
+export function validateNoteforgeSettings(settings) {
+  const url = normalizeNoteforgeUrl(settings.noteforgeUrl);
+  if (!NOTEFORGE_MODES.some(mode => mode.id === settings.noteforgeMode)) throw Error(t('audio-noteforge.s4e8a1d5'));
+  if (!Number.isFinite(settings.noteforgeLevel) || settings.noteforgeLevel < .1 || settings.noteforgeLevel > 60) throw Error(t('audio-noteforge.s7c2f9e1'));
+  if (!Number.isSafeInteger(settings.noteforgeSamples) || settings.noteforgeSamples < 1 || settings.noteforgeSamples > 16) throw Error(t('audio-noteforge.s9d0b4a6'));
+  if (typeof settings.noteforgeToken !== 'string' || settings.noteforgeToken.length > 512) throw Error(t('audio-noteforge.s3a6e8c0'));
+  return { ...settings, noteforgeUrl: url };
+}
+
+// 谱面 BPM 交给模型当节奏提示，单位与接口的 Segment 一致（起始毫秒 + BPM）。
+export function noteforgeTiming(chart, sourceOffset = 0) {
+  return mapperTiming(chart, sourceOffset).map(({ seconds, bpm }) => ({ start_ms: Number((seconds * 1000).toFixed(3)), bpm, meter: 4 }));
+}
+
+export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap = .02 } = {}) {
+  if (!Array.isArray(notes) || notes.length > 60000 || !Number.isFinite(startSeconds) || !(endSeconds > startSeconds) || !Number.isFinite(minGap) || minGap < .02 || minGap > 2) throw Error(t('audio-noteforge.s5c8e2b9'));
+  const grouped = new Map();
+  for (const note of notes) {
+    if (!Number.isFinite(note?.time_ms) || note.time_ms < 0 || !noteTypes.has(note.type)) throw Error(t('audio-noteforge.s8f4d1a7'));
+    const seconds = note.time_ms / 1000;
+    if (seconds < startSeconds - 1e-7 || seconds >= endSeconds - 1e-7) continue;
+    const key = Math.round(seconds * 1000000), previous = grouped.get(key);
+    if (previous) previous.multiplicity++;
+    else grouped.set(key, { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null });
+  }
+  const selected = [];
+  for (const peak of [...grouped.values()].sort((left, right) => left.seconds - right.seconds)) if (!selected.length || peak.seconds - selected.at(-1).seconds >= minGap - 1e-7) selected.push(peak);
+  return selected;
+}

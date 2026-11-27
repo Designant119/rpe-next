@@ -1,5 +1,5 @@
 import { t } from '../i18n.mjs';
-export const ONSET_DETECTORS = Object.freeze([{ id: 'mapper', name: t('audio-onsets.sb1c5f10') }, { id: 'ddc', name: t('audio-onsets.secb8fe1') }, { id: 'flux', name: t('audio-onsets.sc5fc9c5') }]);
+export const ONSET_DETECTORS = Object.freeze([{ id: 'noteforge', name: t('audio-onsets.s3d7f8a1') }, { id: 'mapper', name: t('audio-onsets.sb1c5f10') }, { id: 'ddc', name: t('audio-onsets.secb8fe1') }, { id: 'flux', name: t('audio-onsets.sc5fc9c5') }]);
 
 export function selectOnsetPeaks({ salience, frameRate, startSeconds: origin = 0 }, { startSeconds, endSeconds, minConfidence = .15, minGap = .08 } = {}) {
   if (!salience?.length || !Number.isFinite(frameRate) || frameRate <= 0 || !Number.isFinite(origin) || !Number.isFinite(startSeconds) || !(endSeconds > startSeconds) || !Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1 || !Number.isFinite(minGap) || minGap < .02 || minGap > 2) throw Error(t('audio-onsets.s2712f36'));

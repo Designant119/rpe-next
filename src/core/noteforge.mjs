@@ -4,7 +4,6 @@ import { mapperTiming } from './audio-mapper.mjs';
 // NoteForge r5 通过本机 HTTP 服务生成节奏草稿。这里是编辑器侧的配置、校验和选峰。
 export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeUrl: 'http://127.0.0.1:8808',
-  noteforgeToken: '',
   noteforgeMode: 'phira',
   noteforgeLevel: 6.5,
   noteforgeSamples: 8,
@@ -31,7 +30,6 @@ export function validateNoteforgeSettings(settings) {
   if (!NOTEFORGE_MODES.some(mode => mode.id === settings.noteforgeMode)) throw Error(t('audio-noteforge.s4e8a1d5'));
   if (!Number.isFinite(settings.noteforgeLevel) || settings.noteforgeLevel < .1 || settings.noteforgeLevel > 60) throw Error(t('audio-noteforge.s7c2f9e1'));
   if (!Number.isSafeInteger(settings.noteforgeSamples) || settings.noteforgeSamples < 1 || settings.noteforgeSamples > 16) throw Error(t('audio-noteforge.s9d0b4a6'));
-  if (typeof settings.noteforgeToken !== 'string' || settings.noteforgeToken.length > 512) throw Error(t('audio-noteforge.s3a6e8c0'));
   return { ...settings, noteforgeUrl: url };
 }
 

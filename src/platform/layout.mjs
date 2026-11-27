@@ -8,13 +8,11 @@ const TIMEOUT = 10 * 60 * 1000;
 export class LocalLayout {
   constructor() { this.bridge = null; }
 
-  headers(options) { return options.layoutToken ? { Authorization: `Bearer ${options.layoutToken}` } : {}; }
-
   async request(path, options, init, signal) {
     const base = normalizeLayoutUrl(options.layoutUrl);
     let response;
     try {
-      response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...this.headers(options), ...(init?.headers ?? {}) } });
+      response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...(init?.headers ?? {}) } });
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
       throw Error(t('audio-layout.s2f8c5b1'));

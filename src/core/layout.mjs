@@ -6,7 +6,6 @@ import { t } from '../i18n.mjs';
 export const LAYOUT_DEFAULTS = Object.freeze({
   layoutEnabled: false,
   layoutUrl: 'http://127.0.0.1:8819',
-  layoutToken: '',
 });
 
 export const LAYOUT_MAX_NOTES = 4096;
@@ -23,7 +22,6 @@ export function normalizeLayoutUrl(value) {
 export function validateLayoutSettings(settings) {
   const url = normalizeLayoutUrl(settings.layoutUrl);
   if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-layout.s8b3e6f1'));
-  if (typeof settings.layoutToken !== 'string' || settings.layoutToken.length > 512) throw Error(t('audio-layout.s4c9a1d7'));
   return { ...settings, layoutUrl: url };
 }
 

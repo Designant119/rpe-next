@@ -18,12 +18,10 @@ const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
 export class LocalNoteforge {
   constructor() { this.bridge = null; }
 
-  headers(options) { return options.noteforgeToken ? { Authorization: `Bearer ${options.noteforgeToken}` } : {}; }
-
   async request(path, options, init, signal) {
     const base = normalizeNoteforgeUrl(options.noteforgeUrl);
     let response;
-    try { response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...this.headers(options), ...(init?.headers ?? {}) } }); }
+    try { response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...(init?.headers ?? {}) } }); }
     catch (error) { if (error?.name === 'AbortError') throw error; throw Error(t('audio-noteforge.s6b1e4d8')); }
     let payload = null;
     try { payload = await response.json(); } catch {}

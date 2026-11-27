@@ -59,7 +59,7 @@ export class AudioOnsetsPanel {
       const label = node('label', t('audio-onsets.sb1ad39a'), 'field'), checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.checked = onsets.options.useChartTiming; checkbox.disabled = onsets.busy; checkbox.setAttribute('aria-label', t('audio-onsets.sb1ad39a')); checkbox.onchange = () => this.setting('useChartTiming', checkbox.checked); label.append(checkbox); this.host.append(label);
     }
     if (isNoteforge) {
-      for (const [name, title, type] of [['noteforgeUrl', t('audio-noteforge.s3e8b1d4'), 'text'], ['noteforgeToken', t('audio-noteforge.s9c2a7f6'), 'text']]) {
+      for (const [name, title, type] of [['noteforgeUrl', t('audio-noteforge.s3e8b1d4'), 'text']]) {
         const label = node('label', title, 'field'), input = node('input'); input.type = type; input.value = onsets.options[name] ?? ''; input.setAttribute('aria-label', title); input.disabled = onsets.busy || this.configuring; input.onchange = () => { try { this.setting(name, input.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
       const modeLabel = node('label', t('audio-noteforge.s2c8d5a1'), 'field'), mode = node('select'); mode.setAttribute('aria-label', t('audio-noteforge.s2c8d5a1')); mode.replaceChildren(...NOTEFORGE_MODES.map(entry => new Option(entry.name, entry.id))); mode.value = onsets.options.noteforgeMode; mode.disabled = onsets.busy || this.configuring; mode.onchange = () => { try { this.setting('noteforgeMode', mode.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; modeLabel.append(mode); this.host.append(modeLabel);

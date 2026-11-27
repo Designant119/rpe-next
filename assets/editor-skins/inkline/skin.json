@@ -325,9 +325,9 @@
         {
           "selector": "@root",
           "set": {
-            "--rpen-ink-base": "oklch(from parameter(base) clamp(0.13, l, 0.34) c h)",
-            "--rpen-ink-text": "oklch(from parameter(text) clamp(0.8, l, 1) c h)",
-            "--rpen-ink-accent": "oklch(from parameter(accent) clamp(0.66, l, 0.95) c h)"
+            "--rpen-ink-base": "oklch(from parameter(base) max(0.13, min(l, 0.34)) c h)",
+            "--rpen-ink-text": "oklch(from parameter(text) max(0.8, min(l, 1)) c h)",
+            "--rpen-ink-accent": "oklch(from parameter(accent) max(0.66, min(l, 0.95)) c h)"
           }
         }
       ]

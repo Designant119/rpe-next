@@ -4287,7 +4287,7 @@ export default {
     'audio-noteforge.s9b3d1f7': "Checking the NoteForge service",
     'audio-noteforge.s3e8b1d4': "Service address",
     'audio-noteforge.s5f1d8b3': "Level (notes/s)",
-    'audio-noteforge.s2a6e4c9': "Thinking strength (votes)",
+    'audio-noteforge.s2a6e4c9': "Thinking strength (votes, 1-16)",
     'audio-noteforge.s7d2c5b8': "Position X",
     'audio-noteforge.s6d9c2e7': "Add this page origin to NOTEFORGE_CORS_ORIGINS or the browser blocks it; local use needs no token.",
     'audio-noteforge.s1f7c3a8': "NoteForge · {p1} · level {p2}: {p0} candidates",

@@ -360,6 +360,8 @@ small { font-size: 11px; color: #aaa; font-weight: 400; }
 .agent-actions button { flex: 1; }
 .audio-sources-panel { margin: 12px; min-width: 0; border-top: 1px solid var(--line, #555); }
 .audio-sources-panel .field,.audio-onsets-panel .field { margin: 8px 0; }
+.audio-onsets-panel .field.audio-noteforge-samples { gap: 6px; font-size: 11px; }
+.audio-onsets-panel .field.audio-noteforge-samples > input { width: 46%; }
 .audio-sources-panel .field > select,.audio-sources-panel .field > input,.audio-onsets-panel .field > select,.audio-onsets-panel .field > input { min-width: 0; max-width: 100%; }
 .audio-sources-panel > details { margin: 10px 0; }
 .audio-sources-panel summary { padding: 8px 0; }

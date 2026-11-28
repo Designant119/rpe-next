@@ -4281,7 +4281,7 @@ export default {
     'audio-noteforge.s9b3d1f7': "正在检测 NoteForge 服务",
     'audio-noteforge.s3e8b1d4': "服务地址",
     'audio-noteforge.s5f1d8b3': "密度（个/秒）",
-    'audio-noteforge.s2a6e4c9': "思考强度（投票次数）",
+    'audio-noteforge.s2a6e4c9': "思考强度（投票次数）（范围1-16）",
     'audio-noteforge.s7d2c5b8': "位置 X",
     'audio-noteforge.s6d9c2e7': "服务端要把本页地址写进 NOTEFORGE_CORS_ORIGINS，否则浏览器会拦；本机自用不用设令牌。",
     'audio-noteforge.s1f7c3a8': "NoteForge · {p1} · 密度 {p2}：共 {p0} 个候选",

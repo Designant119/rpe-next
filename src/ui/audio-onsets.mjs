@@ -76,9 +76,9 @@ export class AudioOnsetsPanel {
           if (apply) {
             const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null;
             if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1'));
-            const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, generation });
+            const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, generation, snap: options.noteforgeSnap });
             this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
-          } else { const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null; if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1')); const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, draft: true, generation }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
+          } else { const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null; if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1')); const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, draft: true, generation, snap: options.noteforgeSnap }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
         }
         else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
       } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }

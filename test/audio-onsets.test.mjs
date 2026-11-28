@@ -67,12 +67,12 @@ test('排键模型的 X 原样取用，缺一个就报错而不是静默落到�
 test('NoteForge 采音按开关吸附到当前编辑区网格，关闭后保留原始时刻', () => {
   const grid = () => ({ division: 4 });
   const snapped = new AudioOnsets({ getSession: () => new EditorSession(), getGrid: grid });
-  snapped.applyPeaks([{ seconds: .12 }, { seconds: .38 }], { lineIndex: 0, draft: true });
+  snapped.applyPeaks([{ seconds: .12 }, { seconds: .38 }], { lineIndex: 0, draft: true, snap: true });
   assert.deepEqual(snapped.draft.notes.map(note => beatValue(note.startTime)), [.25, .75]);
   snapped.discardDraft();
   const off = new AudioOnsets({ getSession: () => new EditorSession(), getGrid: grid });
   off.configure({ noteforgeSnap: false });
-  off.applyPeaks([{ seconds: .13 }], { lineIndex: 0, draft: true });
+  off.applyPeaks([{ seconds: .13 }], { lineIndex: 0, draft: true, snap: true });
   assert.equal(beatValue(off.draft.notes[0].startTime), .26);
 });
 

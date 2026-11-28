@@ -78,7 +78,7 @@ export class AudioOnsets extends EventTarget {
   // 草稿只在生成它的那个谱面会话里有效，换谱后不能拿旧坐标去改新谱。
   draftState(session, lineIndex, added) { return { session, lineIndex, notes: added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) }; }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
-  applyPeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation } = {}) {
+  applyPeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation, snap = false } = {}) {
     if (generation !== undefined && generation !== this.generation) throw Error(t('audio-noteforge.s4c7a2e1'));
     if (draft && this.draft) this.discardDraft();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
@@ -86,12 +86,13 @@ export class AudioOnsets extends EventTarget {
     const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
     if (!Array.isArray(peaks) || !peaks.length) throw Error(t('audio-noteforge.s7b3c9e2'));
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
+    const snapping = snap === true && this.options.noteforgeSnap !== false;
     const division = Math.max(1, Number(this.getGrid?.()?.division) || 4);
     const beats = peaks.map(peak => {
       const seconds = Number(peak.seconds) - offset;
-      return this.options.noteforgeSnap ? beatValue(snapTime(seconds, division, tempo, factor)) : tempo.beat(seconds, factor);
+      return snapping ? beatValue(snapTime(seconds, division, tempo, factor)) : tempo.beat(seconds, factor);
     });
-    const keys = this.options.noteforgeSnap ? beats.map(beat => beat.toFixed(6)) : peaks.map(peak => Number(peak.seconds).toFixed(6));
+    const keys = snapping ? beats.map(beat => beat.toFixed(6)) : peaks.map(peak => Number(peak.seconds).toFixed(6));
     if (Array.isArray(xs) && xs.length) {
       const entries = peaks.map((peak, index) => ({ beat: beats[index], x: xs[index] ?? positionX }));
       const placed = placeNoteforgeNotes(chart, target, entries, draft);

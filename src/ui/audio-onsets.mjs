@@ -44,7 +44,11 @@ export class AudioOnsetsPanel {
     const result = await this.onsets.analyze(entry.buffer, { ...range, sourceOffset: offset });
     if (revision !== this.sources.revision || !this.sources.isCurrent(entry)) throw Error(t('audio-onsets.s5655475'));
     this.onsets.preview = { ...result, buffer: entry.buffer, source: entry.id, selection, sourceRevision: revision, offsetSeconds: 0 }; this.onsets.changed();
-    if (options.detector === 'noteforge') this.statusText = t('audio-noteforge.s1f7c3a8', { p0: result.peaks.length, p1: 'Phira', p2: Number(options.noteforgeLevel).toFixed(1) });
+    if (options.detector === 'noteforge') {
+      const xs = options.layoutEnabled ? await this.onsets.layoutPeaks(result.peaks) : null;
+      const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs });
+      this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
+    }
     else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
   }
   render() {

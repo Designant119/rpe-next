@@ -121,3 +121,13 @@ test('桌面 NoteForge stderr 只留最后 4000 字符：超长的一行截尾�
   const lines = await fixture(context, 'fail', 'printf "warn %s\\n" "$(head -c 9000 /dev/zero | tr "\\0" x)" >&2; printf "boom: model missing\\n" >&2; exit 3\n');
   assert.equal(String((await runNoteforge({ ...lines, id: 'nf-stderr-lines' }, () => {}).catch(error => error)).message), 'boom: model missing');
 });
+
+test('桌面 NoteForge 音频名不是字符串：建临时目录之前就报清楚的错，不留目录，也不启动 Python', async context => {
+  const payload = await fixture(context, 'hang'), before = await nfDirs();
+  for (const name of [123, {}, true, []]) {
+    const failure = await runNoteforge({ ...payload, id: 'nf-name', name }, () => {}).catch(error => error);
+    assert.match(String(failure.message), /音频文件名/, `name=${JSON.stringify(name)}`);
+  }
+  assert.deepEqual(await nfDirs(), before);
+  assert.equal(existsSync(payload.started), false);
+});

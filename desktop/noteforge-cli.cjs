@@ -56,6 +56,8 @@ async function runNoteforge(payload, onProgress = () => {}) {
   const densityValue = Number(density), consensusValue = Number(consensus);
   if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw Error('NoteForge 密度无效');
   if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw Error('NoteForge 采样次数无效');
+  // 音频名会在建临时目录之后才用来拼路径：类型不对要在 mkdtemp 之前就拒掉，别先建了目录再靠 finally 收拾。
+  if (name != null && typeof name !== 'string') throw Error('NoteForge 音频文件名无效');
   // 先登记再建目录，closeAll() 才拦得住还没起子进程的任务；done 在临时目录删掉之后才结束。
   const job = { dir: null, child: null, reject: null, stopped: false }, key = payload.id || 'nf' + Math.random().toString(16).slice(2);
   job.exited = new Promise(resolve => { job.exit = resolve; }); job.done = new Promise(resolve => { job.finish = resolve; });

@@ -9,14 +9,23 @@ export class LocalLayout {
   constructor() { this.bridge = null; }
 
   async request(path, options, init, signal) {
-    const base = normalizeLayoutUrl(options.layoutUrl);
-    let response;
-    try {
-      response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...(init?.headers ?? {}) } });
-    } catch (error) {
-      if (error?.name === 'AbortError') throw error;
-      throw Error(t('audio-layout.s2f8c5b1'));
+    const base = normalizeLayoutUrl(options.layoutUrl), bridge = globalThis.rpenLocalService?.request;
+    if (bridge) {
+      const payload = { base, path, method: init?.method ?? 'GET', headers: { ...(init?.headers ?? {}) }, timeoutMs: TIMEOUT };
+      if (init?.json !== undefined) payload.body = { kind: 'json', text: JSON.stringify(init.json) };
+      const result = await bridge(payload);
+      if (!result?.ok) throw Error(result?.message ?? t('audio-layout.s2f8c5b1'));
+      let body = null;
+      try { body = result.text ? JSON.parse(result.text) : null; } catch {}
+      if (result.status >= 400) throw Error(body?.error?.message ?? t('audio-layout.s9a4d1e6', { p0: result.status }));
+      return body;
     }
+    let requestInit = { ...init };
+    if (init?.json !== undefined) requestInit = { ...init, headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) }, body: JSON.stringify(init.json) };
+    delete requestInit.json;
+    let response;
+    try { response = await fetch(`${base}${path}`, { ...requestInit, signal }); }
+    catch (error) { if (error?.name === 'AbortError') throw error; throw Error(t('audio-layout.s2f8c5b1')); }
     let payload = null;
     try { payload = await response.json(); } catch {}
     if (!response.ok) throw Error(payload?.error?.message ?? t('audio-layout.s9a4d1e6', { p0: response.status }));
@@ -38,7 +47,7 @@ export class LocalLayout {
     try {
       const body = { notes, level: Number(options.layoutLevel ?? 0) || 0 };
       if (Array.isArray(bpm) && bpm.length) body.bpm = bpm;
-      const payload = await this.request('/v1/layout', options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, controller.signal);
+      const payload = await this.request('/v1/layout', options, { method: 'POST', json: body }, controller.signal);
       if (!Array.isArray(payload?.x)) throw Error(t('audio-layout.s7e1b4d8'));
       return { engine: 'layout', x: payload.x, src: payload.src ?? [], n: payload.n ?? payload.x.length, nModel: payload.n_model ?? 0, nFallback: payload.n_fallback ?? 0 };
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }

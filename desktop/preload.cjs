@@ -1,4 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('rpenLocalService', { version: 1, request: request => ipcRenderer.invoke('rpen-local-service', request) });
 contextBridge.exposeInMainWorld('rpenChartExport', { version: 1, save: (name, bytes) => ipcRenderer.invoke('rpen-chart-export', name, bytes) });
 contextBridge.exposeInMainWorld('rpenEditorCapture', {
   version: 1,

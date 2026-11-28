@@ -43,9 +43,24 @@ export class LocalNoteforge {
   constructor() { this.bridge = null; }
 
   async request(path, options, init, signal) {
-    const base = normalizeNoteforgeUrl(options.noteforgeUrl);
+    const base = normalizeNoteforgeUrl(options.noteforgeUrl), bridge = globalThis.rpenLocalService?.request;
+    if (bridge) {
+      const payload = { base, path, method: init?.method ?? 'GET', headers: { ...(init?.headers ?? {}) }, timeoutMs: MAX_WAIT };
+      if (init?.file) payload.body = { kind: 'file', name: init.file.name, type: init.file.type, bytes: await init.file.blob.arrayBuffer() };
+      else if (init?.json !== undefined) payload.body = { kind: 'json', text: JSON.stringify(init.json) };
+      const result = await bridge(payload);
+      if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s6b1e4d8'));
+      let body = null;
+      try { body = result.text ? JSON.parse(result.text) : null; } catch {}
+      if (result.status >= 400) throw Error(body?.error?.message ?? t('audio-noteforge.s8c3a0f5', { p0: result.status }));
+      return body;
+    }
+    let requestInit = { ...init };
+    if (init?.json !== undefined) requestInit = { ...init, headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) }, body: JSON.stringify(init.json) };
+    if (init?.file) { const form = new FormData(); form.append('file', init.file.blob, init.file.name); requestInit = { ...init, body: form }; }
+    delete requestInit.json; delete requestInit.file;
     let response;
-    try { response = await fetch(`${base}${path}`, { ...init, signal, headers: { ...(init?.headers ?? {}) } }); }
+    try { response = await fetch(`${base}${path}`, { ...requestInit, signal }); }
     catch (error) { if (error?.name === 'AbortError') throw error; throw Error(t('audio-noteforge.s6b1e4d8')); }
     let payload = null;
     try { payload = await response.json(); } catch {}
@@ -73,15 +88,14 @@ export class LocalNoteforge {
     checkAgentSignal(signal);
 
     progress({ stage: 'upload', message: t('audio-noteforge.s9e4b2c7') });
-    const form = new FormData(); form.append('file', blob, 'chart.wav');
-    const audio = await this.request('/v1/audio', options, { method: 'POST', body: form }, signal);
+    const audio = await this.request('/v1/audio', options, { method: 'POST', file: { name: 'chart.wav', type: 'audio/wav', blob } }, signal);
     if (!audio?.audio_id) throw Error(t('audio-noteforge.s3f6c8a1'));
     checkAgentSignal(signal);
 
     progress({ stage: 'draft', message: t('audio-noteforge.s5b0d9e3') });
     const body = { audio_id: audio.audio_id, mode: 'phira', level: options.noteforgeLevel, samples: options.noteforgeSamples, aggregation: 'vote' };
     if (Array.isArray(options.timing) && options.timing.length) body.timing = { segments: windowed ? sliceTiming(options.timing, offsetMs, lengthMs) : options.timing };
-    const draft = await this.request('/v1/drafts', options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, signal);
+    const draft = await this.request('/v1/drafts', options, { method: 'POST', json: body }, signal);
     if (!draft?.draft_id) throw Error(t('audio-noteforge.s1a7e5b9'));
     const draftId = draft.draft_id;
 

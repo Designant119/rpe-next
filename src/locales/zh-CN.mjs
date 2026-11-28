@@ -4290,6 +4290,8 @@ export default {
     'audio-noteforge.s9d2c6b1': "终点填 0 就跑整曲；填了区间只裁这一段送去生成，回来时间会自动对回原位。",
     'audio-noteforge.s6c1e9a4': "区间秒数要在 0～36000 之间",
     'audio-noteforge.s3f7b2d8': "终点要大于起点",
+    'audio-noteforge.s2a8f5c1': "桌面版直连本机 8808，不用填地址。",
+    'audio-layout.s7d1e4b9': "桌面版直连本机 8819，不用填地址。",
     'audio-layout.s1d7c2a5': "排键服务地址无效",
     'audio-layout.s8b3e6f1': "排键开关取值无效",
     'audio-layout.s6a2f9c3': "候选超过 4096 个，排键一次跑不完",

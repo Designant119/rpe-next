@@ -4296,6 +4296,8 @@ export default {
     'audio-noteforge.s9d2c6b1': "Leave End at 0 to run the whole song; with a range only that slice is generated and times map back automatically.",
     'audio-noteforge.s6c1e9a4': "Seconds must be between 0 and 36000",
     'audio-noteforge.s3f7b2d8': "End must be greater than start",
+    'audio-noteforge.s2a8f5c1': "Desktop connects to local 8808 directly; no address needed.",
+    'audio-layout.s7d1e4b9': "Desktop connects to local 8819 directly; no address needed.",
     'audio-layout.s1d7c2a5': "Invalid layout service address",
     'audio-layout.s8b3e6f1': "Invalid layout toggle value",
     'audio-layout.s6a2f9c3': "More than 4096 candidates; run layout in smaller batches",

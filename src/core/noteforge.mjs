@@ -59,18 +59,22 @@ export function noteforgeTiming(chart, sourceOffset = 0) {
   return mapperTiming(chart, sourceOffset).map(({ seconds, bpm }) => ({ start_ms: Number((seconds * 1000).toFixed(3)), bpm, meter: 4 }));
 }
 
-export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap = .02 } = {}) {
+export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap = .02, noteforgeMaxChord = 2 } = {}) {
   if (!Array.isArray(notes) || notes.length > 60000 || !Number.isFinite(startSeconds) || !(endSeconds > startSeconds) || !Number.isFinite(minGap) || minGap < .02 || minGap > 2) throw Error(t('audio-noteforge.s5c8e2b9'));
+  const chordLimit = Number(noteforgeMaxChord);
+  if (!Number.isInteger(chordLimit) || chordLimit < 1 || chordLimit > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   const grouped = new Map();
   for (const note of notes) {
     if (!Number.isFinite(note?.time_ms) || note.time_ms < 0 || !noteTypes.has(note.type)) throw Error(t('audio-noteforge.s8f4d1a7'));
     const seconds = note.time_ms / 1000;
     if (seconds < startSeconds - 1e-7 || seconds >= endSeconds - 1e-7) continue;
-    const key = Math.round(seconds * 1000000), previous = grouped.get(key);
-    if (previous) previous.multiplicity++;
-    else grouped.set(key, { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null });
+    const key = Math.round(seconds * 1000000), peak = { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null };
+    const group = grouped.get(key); if (group) group.push(peak); else grouped.set(key, [peak]);
   }
   const selected = [];
-  for (const peak of [...grouped.values()].sort((left, right) => left.seconds - right.seconds)) if (!selected.length || peak.seconds - selected.at(-1).seconds >= minGap - 1e-7) selected.push(peak);
+  for (const group of [...grouped.values()].sort((left, right) => left[0].seconds - right[0].seconds)) {
+    if (selected.length && group[0].seconds - selected.at(-1).seconds < minGap - 1e-7) continue;
+    selected.push(...group.slice(0, chordLimit));
+  }
   return selected;
 }

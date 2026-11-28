@@ -95,6 +95,22 @@ export class AudioOnsets extends EventTarget {
       if (draft) this.draft = { lineIndex: target, notes: placed.added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) };
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
+    const groups = new Map();
+    for (const peak of peaks) { const key = Number(peak.seconds).toFixed(6), group = groups.get(key); if (group) group.push(peak); else groups.set(key, [peak]); }
+    const chords = [...groups.values()].filter(group => group.length > 1);
+    if (chords.length) {
+      const entries = peaks.map(peak => {
+        const group = groups.get(Number(peak.seconds).toFixed(6)), slot = group.indexOf(peak), spread = positionX + (slot - (group.length - 1) / 2) * 120;
+        const xs = new Set(group.map(item => Number.isFinite(Number(item.x)) ? Number(item.x) : null).filter(value => value !== null));
+        const x = group.length > 1 && xs.size <= 1 ? spread : Number.isFinite(Number(peak.x)) ? Number(peak.x) : spread;
+        return { beat: tempo.beat(peak.seconds - offset, factor), x: Math.max(-675, Math.min(675, x)) };
+      });
+      const placed = placeLayoutNotes(chart, target, entries, draft);
+      if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
+      session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
+      if (draft) this.draft = { lineIndex: target, notes: placed.added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) };
+      return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
+    }
     const beats = peaks.map(peak => tempo.beat(peak.seconds - offset, factor));
     const result = agentTapNotes(chart, target, beats, positionX, draft);
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));

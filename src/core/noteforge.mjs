@@ -47,6 +47,7 @@ export function validateNoteforgeSettings(settings) {
   if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-noteforge.s4b7c2d9'));
   if (typeof settings.noteforgeSnap !== 'boolean') throw Error(t('audio-noteforge.s9e2b5d8'));
   for (const key of ['noteforgeFlickRatio', 'noteforgeDragRatio']) if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0 || Number(settings[key]) > 1)) throw Error(t('audio-noteforge.s2f7c4a9'));
+  if (settings.noteforgeFlickRatio != null && settings.noteforgeDragRatio != null && Number(settings.noteforgeFlickRatio) + Number(settings.noteforgeDragRatio) > 1 + 1e-9) throw Error(t('audio-noteforge.s8a3d5c1'));
   return { ...settings, noteforgeUrl: url };
 }
 

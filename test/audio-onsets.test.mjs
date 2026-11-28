@@ -87,6 +87,7 @@ test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Ta
   chord.configure({ noteforgeFlickRatio: .3, noteforgeDragRatio: null });
   assert.equal(chord.options.noteforgeFlickRatio, .3);
   assert.throws(() => chord.configure({ noteforgeDragRatio: 7 }), /占比/);
+  assert.throws(() => chord.configure({ noteforgeFlickRatio: 1, noteforgeDragRatio: 1 }), /不能超过/);
 });
 
 test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {

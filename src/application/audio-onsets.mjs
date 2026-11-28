@@ -129,7 +129,7 @@ export class AudioOnsets extends EventTarget {
   }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
   applyPeaks(peaks, options) { return this.settled(() => this.placePeaks(peaks, options)); }
-  placePeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation, snap = false } = {}) {
+  placePeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation, snap = false, dropNegative = false } = {}) {
     if (generation !== undefined && generation !== this.generation) throw Error(t('audio-noteforge.s4c7a2e1'));
     if (draft && this.draft) this.discardDraft();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
@@ -139,29 +139,30 @@ export class AudioOnsets extends EventTarget {
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
     const snapping = snap === true && this.options.noteforgeSnap !== false;
     const division = Math.max(1, Number(this.getGrid?.()?.division) || 4);
-    const beats = peaks.map(peak => {
-      const seconds = Number(peak.seconds) - offset;
-      return snapping ? beatValue(snapTime(seconds, division, tempo, factor)) : tempo.beat(seconds, factor);
-    });
-    const keys = snapping ? beats.map(beat => beat.toFixed(6)) : peaks.map(peak => Number(peak.seconds).toFixed(6));
-    const endBeats = peaks.map((peak, index) => {
+    // 吸附不钳到第 0 拍：负时间照常吸到最近的网格线（可能是负拍），不会整段塌到第 0 拍。
+    const at = peaks.map(peak => { const seconds = Number(peak.seconds) - offset; return snapping ? beatValue(snapTime(seconds, division, tempo, factor, { clamp: false })) : tempo.beat(seconds, factor); });
+    // NoteForge 落点不收负拍（谱面偏移之前的候选）：开不开吸附、带不带 xs、是不是多押都一样丢掉，计入 skipped。
+    const candidates = peaks.length, landable = peaks.map((peak, index) => index).filter(index => !dropNegative || at[index] >= 0);
+    const kept = landable.map(index => peaks[index]), beats = landable.map(index => at[index]);
+    const keys = snapping ? beats.map(beat => beat.toFixed(6)) : kept.map(peak => Number(peak.seconds).toFixed(6));
+    const endBeats = kept.map((peak, index) => {
       const start = Number(peak.seconds), end = Number(peak.endSeconds);
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start + 1e-7) return null;
       const duration = tempo.beat(end - offset, factor) - tempo.beat(start - offset, factor);
       return duration > 1e-9 ? beats[index] + duration : null;
     });
     if (Array.isArray(xs) && xs.length) {
-      const entries = peaks.map((peak, index) => ({ beat: beats[index], x: xs[index] ?? positionX, type: peak.type, ...(endBeats[index] == null ? {} : { endBeat: endBeats[index] }) }));
+      const entries = landable.map((index, slot) => ({ beat: beats[slot], x: xs[index] ?? positionX, type: kept[slot].type, ...(endBeats[slot] == null ? {} : { endBeat: endBeats[slot] }) }));
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       this.commitPlaced(session, target, placed, draft);
-      return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
+      return { added: placed.count, skipped: candidates - placed.count, candidates };
     }
     const groups = new Map();
-    peaks.forEach((peak, index) => { const key = keys[index], group = groups.get(key); if (group) group.push(index); else groups.set(key, [index]); });
+    kept.forEach((peak, index) => { const key = keys[index], group = groups.get(key); if (group) group.push(index); else groups.set(key, [index]); });
     const chords = [...groups.values()].filter(group => group.length > 1);
     if (chords.length) {
-      const entries = peaks.map((peak, index) => {
+      const entries = kept.map((peak, index) => {
         const group = groups.get(keys[index]), slot = group.indexOf(index), count = group.length;
         const spacing = count > 1 ? Math.min(200, 1350 / (count - 1)) : 0, half = (count - 1) * spacing / 2;
         const center = count > 1 ? Math.max(-675 + half, Math.min(675 - half, positionX)) : positionX;
@@ -171,12 +172,12 @@ export class AudioOnsets extends EventTarget {
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       this.commitPlaced(session, target, placed, draft);
-      return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
+      return { added: placed.count, skipped: candidates - placed.count, candidates };
     }
-    const result = agentTapNotes(chart, target, beats, positionX, draft, peaks.map(peak => peak.type), endBeats);
+    const result = agentTapNotes(chart, target, beats, positionX, draft, kept.map(peak => peak.type), endBeats);
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));
     this.commitPlaced(session, target, result, draft);
-    return { added: result.count, skipped: beats.length - result.count, candidates: beats.length };
+    return { added: result.count, skipped: candidates - result.count, candidates };
   }
   // 保留/放弃先克隆谱面再改；认音符时用克隆前对应的原对象（source[index]），这样对象身份也能用上。
   keepDraft() {

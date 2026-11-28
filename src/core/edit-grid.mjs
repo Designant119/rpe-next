@@ -12,8 +12,9 @@ export function snapPosition(value, count, enabled = true) {
   return (Math.round(value / spacing - first) + first) * spacing;
 }
 
-export function snapTime(seconds, division, tempo, factor = 1) {
-  const beat = Math.max(0, tempo.beat(seconds, factor));
+// 默认把负时间钳在第 0 拍（编辑区拖动用）；传 clamp:false 才按真实时间吸到最近的网格线，结果可能是负拍。
+export function snapTime(seconds, division, tempo, factor = 1, { clamp = true } = {}) {
+  const beat = clamp ? Math.max(0, tempo.beat(seconds, factor)) : tempo.beat(seconds, factor);
   const lower = Math.floor(beat * division) / division;
   const upper = lower + 1 / division;
   return fromNumber(Math.abs(tempo.seconds(lower, factor) - seconds) <= Math.abs(tempo.seconds(upper, factor) - seconds) ? lower : upper);

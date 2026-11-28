@@ -110,6 +110,31 @@ test('NoteForge 采音按开关吸附到当前编辑区网格，关闭后保留�
   assert.equal(beatValue(off.draft.notes[0].startTime), .26);
 });
 
+test('NoteForge 落点统一丢掉负拍：谱面偏移之前的候选开不开吸附、带不带 xs、是不是多押都不落，并计入跳过', () => {
+  // 谱面偏移 2 s，120 BPM 下是第 4 拍：0.5 s / 1 s 落在 -3 / -2 拍，2.5 s 是第 1 拍。
+  const grid = () => ({ division: 4 });
+  const placed = (peaks, options) => { const session = new EditorSession(); session.chart.META.offset = 2000; return { session, result: new AudioOnsets({ getSession: () => session, getGrid: grid }).applyPeaks(peaks, { lineIndex: 0, draft: true, dropNegative: true, ...options }) }; };
+  const peaks = [{ seconds: .5 }, { seconds: 1 }, { seconds: 2.5 }];
+  for (const snap of [true, false]) {
+    const { session, result } = placed(peaks, { snap });
+    // 修复前开吸附会整段塌到第 0 拍，关吸附则把负拍音符直接落到谱面上。
+    assert.deepEqual([result.added, result.skipped, result.candidates], [1, 2, 3], `snap=${snap}`);
+    assert.deepEqual(draftNotes(session).map(note => beatValue(note.startTime)), [1], `snap=${snap}`);
+  }
+  // 紧挨第 0 拍之前的候选开吸附时吸到第 0 拍本身，照常落下；关吸附时是负拍，丢掉。
+  assert.deepEqual(draftNotes(placed([{ seconds: 1.95 }], { snap: true }).session).map(note => beatValue(note.startTime)), [0]);
+  assert.throws(() => placed([{ seconds: 1.95 }], { snap: false }), /没有可落成音符的候选/);
+  // xs 按原候选对齐：丢掉前两个后，第 3 个仍用自己的 x。
+  const xs = placed(peaks, { xs: [0, 100, 200] });
+  assert.deepEqual([xs.result.added, xs.result.skipped], [1, 2]); assert.equal(draftNotes(xs.session)[0].positionX, 200);
+  // 多押只看留下的候选：偏移前的一对整体丢掉，第 1 拍的多押照常摆开。
+  const chord = placed([{ seconds: .5 }, { seconds: .5 }, { seconds: 2.5 }, { seconds: 2.5 }]);
+  assert.deepEqual([chord.result.added, chord.result.skipped, chord.result.candidates], [2, 2, 4]);
+  assert.deepEqual(draftNotes(chord.session).map(note => [beatValue(note.startTime), note.positionX]), [[1, -100], [1, 100]]);
+  // 从负拍起头的 Hold 一起丢掉。
+  assert.deepEqual(placed([{ seconds: 1, type: 'hold', endSeconds: 3 }, { seconds: 2.5 }]).result, { added: 1, skipped: 1, candidates: 2 });
+});
+
 test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Tap', () => {
   const single = new AudioOnsets({ getSession: () => new EditorSession() });
   single.applyPeaks([{ seconds: .5, type: 'flick' }], { lineIndex: 0, draft: true });

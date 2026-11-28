@@ -178,6 +178,20 @@ test('横线按秒映射跨 BPM，竖线奇偶和小数数量与吸附共享同�
   assert.equal(timeline.vertical(4) - timeline.vertical(5), 125);
 });
 
+test('snapTime 默认把负时间钳在第 0 拍，clamp:false 按真实时间吸到最近的网格线（可以是负拍），正时间两者一致', () => {
+  const tempo = new TempoMap([{ bpm: 120, startTime: [0, 0, 1] }]);
+  // 120 BPM 每拍 0.5 s：-2.05 s 是 -4.1 拍（离 -4 拍近），-0.3 s 是 -0.6 拍（离 -0.5 拍近）。
+  assert.equal(beatValue(snapTime(-2.05, 4, tempo)), 0); assert.equal(beatValue(snapTime(-.3, 4, tempo)), 0);
+  assert.equal(beatValue(snapTime(-2.05, 4, tempo, 1, { clamp: false })), -4); assert.equal(beatValue(snapTime(-.3, 4, tempo, 1, { clamp: false })), -.5);
+  assert.deepEqual(snapTime(-2.05, 4, tempo, 1, { clamp: false }), [-4, 0, 1]);
+  // 紧挨第 0 拍之前的候选吸到第 0 拍本身，不是负 0。
+  assert.deepEqual(snapTime(-.01, 4, tempo, 1, { clamp: false }), [0, 0, 1]);
+  // 正时间两种取值结果相同：2.1 s 是 4.2 拍，吸到 4.25。
+  assert.equal(beatValue(snapTime(2.1, 4, tempo, 1, { clamp: false })), 4.25); assert.equal(beatValue(snapTime(2.1, 4, tempo, 1, { clamp: true })), 4.25);
+  // 线倍率照常参与换算。
+  assert.equal(beatValue(snapTime(-2.05, 4, tempo, 2, { clamp: false })), -2);
+});
+
 test('Hold 两次定位固定首次 X，反向放置排序，同拍不制造一拍 Hold', () => {
   const { session, timeline } = editor();
   timeline.cursor = { x: timeline.horizontal(135), y: timeline.vertical(4) };

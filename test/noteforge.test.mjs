@@ -57,6 +57,22 @@ test('桌面 NoteForge 请求同步失败时错误原样传出，不误发 cance
   assert.deepEqual(calls.cancel, []); assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
+test('桌面 NoteForge 只跑一段时 BPM 表随音频一起换到裁剪后的时钟；整曲时 BPM 表原样传入，缺省为空表', async context => {
+  const previous = globalThis.AudioBuffer;
+  globalThis.AudioBuffer = class { constructor({ length, numberOfChannels, sampleRate }) { this.length = length; this.numberOfChannels = numberOfChannels; this.sampleRate = sampleRate; this.duration = length / sampleRate; this.data = Array.from({ length: numberOfChannels }, () => new Float32Array(length)); } getChannelData(channel) { return this.data[channel]; } };
+  context.after(() => { if (previous === undefined) delete globalThis.AudioBuffer; else globalThis.AudioBuffer = previous; });
+  const calls = bridge(context, async () => ({ ok: true, notes: [] }));
+  const timing = [{ start_ms: 0, bpm: 120, meter: 4 }, { start_ms: 5000, bpm: 150 }, { start_ms: 12000, bpm: 90 }, { start_ms: 25000, bpm: 60 }], wave = seconds => 44 + seconds * 8000 * 4;
+  await new LocalNoteforge().analyze(buffer(30), { ...options, startSeconds: 10, endSeconds: 20, timing });
+  assert.deepEqual(calls.run[0].timing, [{ start_ms: 0, bpm: 150 }, { start_ms: 2000, bpm: 90 }]);
+  assert.equal(calls.run[0].bytes.byteLength, wave(10));
+  await new LocalNoteforge().analyze(buffer(30), { ...options, timing });
+  assert.deepEqual(calls.run[1].timing, timing);
+  assert.equal(calls.run[1].bytes.byteLength, wave(30));
+  await new LocalNoteforge().analyze(buffer(30), { noteforgeLevel: 4, noteforgeSamples: 1 });
+  assert.deepEqual(calls.run[2].timing, []);
+});
+
 class FakeElement {
   constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; this.disabled = false; }
   append(...nodes) { this.children.push(...nodes); }

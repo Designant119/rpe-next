@@ -133,7 +133,10 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
   ipcMain.handle('rpen-noteforge-cancel', async (event, id) => {
     if (!permitted(event)) return { ok: false };
-    const job = running.get(id); if (job?.child) job.child.kill(); return { ok: Boolean(job?.child) };
+    // mkdtemp/写 WAV 期间子进程还没起，kill 无从谈起：记下停止标记，runNoteforge 在 spawn 前会检查它。
+    const job = running.get(id); if (!job) return { ok: false };
+    if (job.child) job.child.kill(); else job.stopped = true;
+    return { ok: true };
   });
   ipcMain.handle('rpen-noteforge-run', async (event, payload = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };

@@ -91,3 +91,14 @@ test('桌面 NoteForge 取消 IPC 仍按会话 id 杀掉运行中的 Python', as
   assert.equal(existsSync(child.dir), false);
   assert.deepEqual(await cancel(), { ok: false });
 });
+
+test('桌面 NoteForge 子进程还没起时取消 IPC：记下停止标记，之后不再启动 Python，临时目录也删掉', async context => {
+  const payload = await fixture(context, 'hang'), handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }, event = { sender: contents, senderFrame: frame }, before = await nfDirs();
+  installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }) });
+  // runNoteforge 同步登记任务后在 mkdtemp 处让出；这时取消没有子进程可杀，只能靠停止标记拦住后面的 spawn。
+  const failure = runNoteforge({ ...payload, id: 'nf-early-cancel' }, () => {}).catch(error => error);
+  assert.deepEqual(await handlers.get('rpen-noteforge-cancel')(event, 'nf-early-cancel'), { ok: true });
+  assert.match(String((await failure).message), /已停止/);
+  assert.equal(existsSync(payload.started), false);
+  assert.deepEqual(await nfDirs(), before);
+});

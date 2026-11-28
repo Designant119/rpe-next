@@ -4346,6 +4346,7 @@ export default {
     'audio-noteforge.s9b2e5d1': 'Python executable',
     'audio-noteforge.s5c8f3a6': 'Device',
     'audio-noteforge.s3d9a7e2': 'Like Mapper, desktop runs NoteForge in a Python child process on demand; it exits when done, holds no memory at rest, and needs no service address.',
+    'audio-noteforge.s5e7c2a9': 'Auto prefers an NVIDIA GPU and falls back to CPU. CPU is slower but compatible; CUDA needs a CUDA-enabled PyTorch build.',
     'audio-noteforge.s8b7e2c5': 'The first run computes features for the whole song and is slow; later runs reuse the cache.',
     'audio-noteforge.s2a8f5c1': "Desktop connects to local 8808 directly; no address needed.",
     'audio-noteforge.s6b4d2e8': 'Target line: {p0} · {p1}',

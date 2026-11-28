@@ -4340,6 +4340,7 @@ export default {
     'audio-noteforge.s9b2e5d1': 'Python 可执行文件',
     'audio-noteforge.s5c8f3a6': '推理设备',
     'audio-noteforge.s3d9a7e2': '和 Mapper 一样，桌面版按需起 Python 子进程，跑完就退出，不占常驻内存，也不需要服务地址。',
+    'audio-noteforge.s5e7c2a9': '自动优先用 NVIDIA 显卡；没有 GPU 就用 CPU。CPU 慢但兼容，CUDA 需要 CUDA 版 PyTorch。',
     'audio-noteforge.s8b7e2c5': '第一次跑要算整曲特征，会慢；同一首歌再跑会复用缓存。',
     'audio-noteforge.s2a8f5c1': "桌面版直连本机 8808，不用填地址。",
     'audio-noteforge.s6b4d2e8': '落点判定线：{p0} · {p1}',

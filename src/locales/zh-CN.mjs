@@ -4298,6 +4298,7 @@ export default {
     'audio-noteforge.s7d1e4b9': "X 由 NoteForge 返回的 placement3 结果决定；不勾就按间距自己摆开。",
     'audio-noteforge.s4b7c2d9': "排键开关取值无效",
     'audio-noteforge.s7d4a2c9': "NoteForge 没有返回 placement3 的 X，请确认本地排键模型完整",
+    'audio-noteforge.s8e2d6c1': "自动保存只写干净谱面，不会保存橙色草稿；点「保留」或「插入」转成正式音符后，手动保存才会写进谱面。",
     'audio-noteforge.s6d9c2e7': "服务端要把本页地址写进 NOTEFORGE_CORS_ORIGINS，否则浏览器会拦；本机自用不用设令牌。",
     'audio-noteforge.s1f7c3a8': "NoteForge · {p1} · 密度 {p2}：共 {p0} 个候选",
     'audio-noteforge.s4b8e1c6': "起点（{p0}）",

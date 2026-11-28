@@ -47,6 +47,28 @@ test('模型推理缓存和门限筛选分离，失败不静默回退，已有�
   onsets.configure({ detector: 'flux' }); assert.equal(onsets.options.minConfidence, .35); onsets.configure({ detector: 'ddc' }); assert.equal(onsets.options.minConfidence, .15);
 });
 
+test('NoteForge 分析缓存键按运行环境区分：CLI 模式带 root/python/device，换任一项都不命中旧缓存；纯网页模式才看 url', async context => {
+  context.after(() => { delete globalThis.rpenNoteforge; });
+  // 结果留空：缓存命中在选峰之前就能观察到，不依赖 selectNoteforgePeaks。
+  const buffer = audio(new Float32Array(36000)), raw = { notes: [], mode: 'phira' };
+  let runs = 0; const noteforge = { analyze: async () => { runs++; return raw; } }, base = { detector: 'noteforge', noteforgeRoot: '/opt/noteforge-infer', noteforgePython: 'python', noteforgeDevice: 'auto' };
+  const changed = { noteforgeRoot: '/opt/other-infer', noteforgePython: 'python3', noteforgeDevice: 'cuda' };
+  // 桌面版注入了 rpenNoteforge.run：CLI 可用。
+  globalThis.rpenNoteforge = { run: () => {} };
+  const cli = new AudioOnsets({ noteforge });
+  assert.equal((await cli.analyze(buffer, base)).cacheHit, false); assert.equal((await cli.analyze(buffer, base)).cacheHit, true); assert.equal(runs, 1);
+  assert.equal((await cli.analyze(buffer, { ...base, noteforgeRoot: changed.noteforgeRoot })).cacheHit, false, '换 root 不命中旧缓存');
+  assert.equal((await cli.analyze(buffer, { ...base, noteforgeRoot: changed.noteforgeRoot, noteforgePython: changed.noteforgePython })).cacheHit, false, '换 python 不命中旧缓存');
+  assert.equal((await cli.analyze(buffer, { ...base, ...changed })).cacheHit, false, '换 device 不命中旧缓存'); assert.equal(runs, 4);
+  assert.equal((await cli.analyze(buffer, { ...base, ...changed, noteforgeUrl: 'http://127.0.0.1:8809' })).cacheHit, true, 'CLI 模式下 url 不参与请求，改它不该让缓存失效'); assert.equal(runs, 4);
+  // 纯网页模式：走 HTTP 服务，只看 url。
+  delete globalThis.rpenNoteforge;
+  const web = new AudioOnsets({ noteforge });
+  assert.equal((await web.analyze(buffer, base)).cacheHit, false); assert.equal((await web.analyze(buffer, base)).cacheHit, true); assert.equal(runs, 5);
+  assert.equal((await web.analyze(buffer, { ...base, ...changed })).cacheHit, true, '网页模式不跑 CLI，换 root/python/device 仍命中'); assert.equal(runs, 5);
+  assert.equal((await web.analyze(buffer, { ...base, noteforgeUrl: 'http://127.0.0.1:8809' })).cacheHit, false, '换 url 不命中旧缓存'); assert.equal(runs, 6);
+});
+
 test('学习型采音共用谱面延迟与线倍率，切换音源使审批失效且一次撤销重做', async () => {
   const original = audio(new Float32Array(60000)), stem = audio(new Float32Array(24000)), transport = { buffer: original, ensureContext: () => ({ decodeAudioData: async () => stem, createBuffer: (channels, length, rate) => audio(new Float32Array(length), rate) }) }, sources = new AudioSources(() => transport, { separator: {} }), id = await sources.import(new Uint8Array(4), 'drums.wav');
   const raw = { salience: new Float32Array(200), frameRate: 100, startSeconds: 0, device: 'cpu' }; for (const index of [50, 100, 150]) raw.salience[index] = .8;

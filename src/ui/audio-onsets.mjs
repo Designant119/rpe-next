@@ -93,7 +93,6 @@ export class AudioOnsetsPanel {
     }
     for (const [name, text, min, max, step] of [['minConfidence', t('audio-onsets.s627216b'), 0, 1, .01], ['minGap', t('audio-onsets.s2557401'), .02, 2, .01]]) {
       if ((isMapper || isNoteforge) && name === 'minConfidence') continue;
-      if (isNoteforge && name === 'minGap') continue;
       const label = node('label', text, 'field'), input = node('input'); input.type = 'number'; input.min = min; input.max = max; input.step = step; input.value = onsets.options[name]; input.setAttribute('aria-label', text); input.disabled = onsets.busy; input.onchange = () => { try { this.setting(name, Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
     }
     this.host.append(node('p', isMapper ? t('audio-onsets.sff05dc5') : isNoteforge ? t('audio-noteforge.s8f2b6d3') : t('audio-onsets.s0ec64b2'), 'hint'));

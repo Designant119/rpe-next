@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('rpenNoteforge', {
   probe: payload => ipcRenderer.invoke('rpen-noteforge-probe', payload),
   locate: () => ipcRenderer.invoke('rpen-noteforge-locate'),
   choosePython: () => ipcRenderer.invoke('rpen-noteforge-choosePython'),
+  chooseRoot: () => ipcRenderer.invoke('rpen-noteforge-chooseRoot'),
   onProgress: callback => { const handler = (event, value) => callback(value); ipcRenderer.on('rpen-noteforge-progress', handler); return () => ipcRenderer.removeListener('rpen-noteforge-progress', handler); },
 });
 contextBridge.exposeInMainWorld('rpenLocalService', { version: 1, request: request => ipcRenderer.invoke('rpen-local-service', request) });

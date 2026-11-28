@@ -110,6 +110,68 @@ test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保�
   assert.equal(onsets.draft, null); assert.equal(current.chart.judgeLineList[0].notes.length, 0);
 });
 
+const draftNotes = session => session.chart.judgeLineList[0].notes;
+const isFake = note => Number(note.isFake) === 1;
+
+test('NoteForge 草稿保留后撤销：假音符回到谱面时重新认出草稿，保留入口恢复并能再次保留，保存快照不写假音符', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session }); let changes = 0;
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
+  assert.equal(onsets.keepDraft(), 2); assert.equal(onsets.draft, null); assert.equal(draftNotes(session).some(isFake), false);
+  onsets.addEventListener('change', () => { changes++; });
+  session.travel('undo');
+  assert.equal(draftNotes(session).length, 2); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.draft?.notes.length, 2, '撤销后应重新识别出草稿');
+  assert.equal(changes, 1, '应通知面板重新渲染出保留/放弃入口');
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0); assert.equal(draftNotes(session).length, 2);
+  assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).some(isFake), false); assert.equal(onsets.draft, null);
+});
+
+test('NoteForge 草稿放弃后撤销：草稿重新出现，放弃入口恢复并能再次放弃', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
+  assert.equal(onsets.discardDraft(), 2); assert.equal(onsets.draft, null); assert.equal(draftNotes(session).length, 0);
+  session.travel('undo');
+  assert.equal(draftNotes(session).length, 2); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.draft?.notes.length, 2, '撤销后应重新识别出草稿');
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0);
+  assert.equal(onsets.discardDraft(), 2); assert.equal(draftNotes(session).length, 0); assert.equal(onsets.draft, null);
+});
+
+test('保存快照无论 this.draft 是否为空都滤掉 NoteForge 的 isFake 草稿：靠对象身份认音符，值变了也认得出，不动用户自己的假音符', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, draft: true });
+  // 草稿对象还在谱面里但值已变化：只按值匹配会漏掉，凭对象身份仍应认出。
+  draftNotes(session)[0].positionX = 123;
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0, '值变化后仍按对象身份过滤');
+  assert.equal(onsets.keepDraft(), 1, '值变化后仍能保留'); assert.equal(draftNotes(session)[0].positionX, 123); assert.equal(isFake(draftNotes(session)[0]), false);
+  session.travel('undo'); assert.equal(onsets.draft?.notes.length, 1); assert.equal(isFake(draftNotes(session)[0]), true);
+  onsets.draft = null;
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0, 'this.draft 为空时也要滤掉假音符');
+  assert.equal(isFake(draftNotes(session)[0]), true, '过滤只作用于快照，不改谱面');
+  // 用户自己的假音符（不是 NoteForge 的橙色草稿）和同位置的真音符不能被当成草稿删掉。
+  const own = structuredClone(draftNotes(session)[0]); own.color = [0, 0, 255];
+  const other = structuredClone(draftNotes(session)[0]); other.isFake = 0; delete other.color;
+  const mixed = { ...session.chart, judgeLineList: [{ ...session.chart.judgeLineList[0], notes: [...draftNotes(session), own, other] }] };
+  const clean = onsets.chartWithoutDraft(mixed);
+  assert.deepEqual(clean.judgeLineList[0].notes, [own, other]); assert.equal(clean.judgeLineList[0].numOfNotes, 2); assert.equal(mixed.judgeLineList[0].notes.length, 3);
+});
+
+test('草稿随会话历史变化同步：撤销生成本身入口消失、重做恢复；谱面被整体克隆后按值兜底仍认得出；换谱后遗忘旧记录', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
+  session.travel('undo'); assert.equal(onsets.draft, null, '草稿不在谱面里就不该保留入口'); assert.equal(draftNotes(session).length, 0);
+  session.travel('redo'); assert.equal(onsets.draft?.notes.length, 2); assert.equal(draftNotes(session).every(isFake), true);
+  const original = draftNotes(session);
+  session.commit('clone', structuredClone(session.chart));
+  assert.equal(draftNotes(session).every((note, index) => note !== original[index]), true, '草稿对象已被整体克隆');
+  assert.equal(onsets.draft?.notes.length, 2, '对象全被克隆后按值兜底重新识别'); assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).some(isFake), false);
+  session.travel('undo'); session.travel('undo');
+  assert.equal(onsets.draft?.notes.length, 2); assert.equal(draftNotes(session).every(isFake), true); assert.equal(draftNotes(session)[0], original[0]);
+  session.notify(); assert.equal(onsets.draft?.notes.length, 2, '谱面对象没变的通知不改变草稿状态');
+  onsets.resetForChart(); assert.equal(onsets.draft, null); assert.equal(draftNotes(session).length, 0);
+  assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '换谱后不再按旧记录过滤');
+});
+
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {
   const root = await mkdtemp(join(tmpdir(), 'rpen-onset-')); context.after(() => rm(root, { recursive: true, force: true }));
   const service = new AudioOnsetService(root, { python: process.execPath, script: 'fixture' }); let runs = 0;

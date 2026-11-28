@@ -20,7 +20,7 @@ async function measureCache(root) {
     if (info.isDirectory()) { for (const name of await readdir(path)) await walk(join(path, name)); }
     else if (info.isFile()) { bytes += info.size; files++; }
   };
-  await walk(root); return { bytes, files };
+  await walk(root); return { bytes, files, path: root };
 }
 
 function checkRoot(root) {

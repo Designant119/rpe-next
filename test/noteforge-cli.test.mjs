@@ -154,10 +154,10 @@ test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后
   const cacheRoot = join(home, 'noteforge-cache'), handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }, event = { sender: contents, senderFrame: frame };
   installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }), cacheRoot });
   const cache = (request, sender = event) => handlers.get('rpen-noteforge-cache')(sender, request);
-  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0 }, '目录还不存在时占用为 0');
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0, path: cacheRoot }, '目录还不存在时占用为 0');
   const features = join(cacheRoot, 'noteforge-features');
   await mkdir(join(features, 'abc'), { recursive: true }); await writeFile(join(features, 'abc', 'features.npz'), Buffer.alloc(2048, 1)); await mkdir(join(features, 'def')); await writeFile(join(features, 'def', 'features.npz'), Buffer.alloc(1024, 2));
-  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 3072, files: 2 });
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 3072, files: 2, path: cacheRoot });
   assert.deepEqual(await cache({ action: 'clear' }, { sender: {}, senderFrame: {} }), { ok: false, message: '请求来源无效' }); assert.ok(existsSync(join(features, 'abc')), '越权调用不删文件');
   // 生成中拒绝清理：Python 正往缓存里写。
   const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
@@ -165,7 +165,7 @@ test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后
   await begun.promise; assert.deepEqual(await cache({ action: 'clear' }), { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' }); assert.ok(existsSync(join(features, 'abc')));
   await closeAll(); await failure;
   assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 3072, files: 2 }); assert.equal(existsSync(cacheRoot), false);
-  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0 });
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0, path: cacheRoot });
   assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 0, files: 0 }, '没有缓存时清理也成功');
   assert.deepEqual(await cache({ action: 'drop' }), { ok: false, message: '不支持的缓存操作' });
   // preload 桥与主进程的契约：通道名一致，并以 { action } 发送（handler 按对象解构，直接发字符串会拿到 undefined）。

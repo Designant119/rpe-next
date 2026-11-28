@@ -107,7 +107,7 @@ export class AudioOnsetsPanel {
   refreshCacheUsage() {
     if (this.cacheBytes !== undefined || this.cacheLoading || !globalThis.rpenNoteforge?.cache) return;
     this.cacheLoading = true;
-    globalThis.rpenNoteforge.cache('status').then(result => { this.cacheBytes = result?.ok ? result.bytes : null; }, () => { this.cacheBytes = null; })
+    globalThis.rpenNoteforge.cache('status').then(result => { this.cacheBytes = result?.ok ? result.bytes : null; this.cachePath = result?.ok ? result.path : null; }, () => { this.cacheBytes = null; this.cachePath = null; })
       .finally(() => { this.cacheLoading = false; this.render(); });
   }
   cacheControls() {
@@ -119,7 +119,9 @@ export class AudioOnsetsPanel {
     });
     clear.disabled = this.onsets.busy || this.pending || this.configuring || !this.cacheBytes;
     row.append(clear);
-    return [row, node('p', this.cacheBytes == null ? '' : t('audio-noteforge.se9eec1d', { p0: (this.cacheBytes / 1024 ** 2).toFixed(1) }), 'hint')];
+    const pathHint = this.cachePath ? node('p', t('audio-noteforge.s3e9c1f2', { p0: this.cachePath }), 'hint') : null;
+    const usageHint = node('p', this.cacheBytes == null ? '' : t('audio-noteforge.se9eec1d', { p0: (this.cacheBytes / 1024 ** 2).toFixed(1) }), 'hint');
+    return [row, ...(pathHint ? [pathHint] : []), usageHint];
   }
   render() {
     const onsets = this.onsets, detector = onsets.options.detector, isMapper = detector === 'mapper', isNoteforge = detector === 'noteforge', backend = this.backend(), bridged = Boolean(globalThis.rpenLocalService?.request), cli = Boolean(globalThis.rpenNoteforge?.run); this.host.replaceChildren(); this.host.append(node('h3', t('audio-onsets.s239ca8d')));

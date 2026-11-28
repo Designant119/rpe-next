@@ -172,11 +172,15 @@ export class AudioOnsetsPanel {
       const xs = onsets.options.layoutEnabled ? await onsets.layoutPeaks(onsets.preview.peaks) : null; const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
       this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped }); if (draft) onsets.clearPreview();
     });
-    insert.disabled = onsets.busy || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position); insertRow.append(insert, positionLabel); this.host.append(insertRow);
-    if (draft) {
-      const actions = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { onsets.clearPreview(); this.statusText = t('audio-noteforge.s8c4e1b9'); });
-      discard.disabled = onsets.busy; actions.append(discard); this.host.append(actions);
-    }
+    insert.disabled = onsets.busy || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
+    if (isNoteforge) {
+      const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); this.host.append(actionRow);
+      if (draft) {
+        const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { onsets.clearPreview(); this.statusText = t('audio-noteforge.s8c4e1b9'); });
+        discard.disabled = onsets.busy; discardRow.append(discard); this.host.append(discardRow);
+      }
+      const positionRow = node('div', '', 'audio-source-actions'); positionRow.append(positionLabel); this.host.append(positionRow);
+    } else { insertRow.append(insert, positionLabel); this.host.append(insertRow); }
     this.message = node('p', '', 'hint audio-onsets-status'); this.message.setAttribute('role', 'status'); this.host.append(this.message); this.progress();
   }
   updateLineTarget() {

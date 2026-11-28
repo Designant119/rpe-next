@@ -14,25 +14,61 @@ function checkPaths(root, python) {
   if (typeof root !== 'string' || !root || root.length > 400) throw Error('先填 NoteForge 目录（noteforge-infer 那一层）');
   if (!isAbsolute(root)) throw Error('NoteForge 目录必须是绝对路径');
   if (!existsSync(join(root, 'noteforge')) || !existsSync(join(root, 'models'))) throw Error('这个目录里没有 noteforge/ 和 models/');
+  if (!existsSync(join(root, 'models', 'noteforge-r5.pt')) || !existsSync(join(root, 'models', 'config', 'r5-inference.json')) || !existsSync(join(root, 'models', 'mert2-source'))) throw Error('这个目录缺少 NoteForge 模型或配套文件');
   if (typeof python !== 'string' || !python || python.length > 400) throw Error('Python 路径无效');
 }
 
+function probePython(root, python) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, ['-c', 'import torch, transformers, numpy, safetensors, yaml'], { cwd: root, windowsHide: true });
+    let stderr = '';
+    const timer = setTimeout(() => { child.kill(); reject(Error('Python 环境检测超时')); }, 90000);
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', error => { clearTimeout(timer); reject(Error('起不来 Python：' + error.message)); });
+    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(Error(stderr.trim().split('\n').slice(-1)[0] || 'Python 依赖不完整')); });
+  });
+}
+
+function noteforgeArgs({ audio, root, density, consensus, device, style, curvePath, timingPath, featuresDir, outDir }) {
+  const args = ['-m', 'noteforge.scripts.draft_song', '--audio', audio, '--mode', 'phira',
+    '--model', join(root, 'models', 'noteforge-r5.pt'),
+    '--plan', join(root, 'models', 'config', 'r5-inference.json'),
+    '--mert-source', join(root, 'models', 'mert2-source'),
+    '--features-dir', featuresDir, '--out-dir', outDir,
+    '--consensus', String(consensus)];
+  if (style && Object.keys(style).length) {
+    args.push('--density-curve', curvePath);
+    if (style.flick != null || style.drag != null) args.push('--kind-as-band');
+    if (style.hold != null) args.push('--hold-ratio', String(style.hold));
+    if (style.flick != null) args.push('--flick-ratio', String(style.flick));
+    if (style.drag != null) args.push('--drag-ratio', String(style.drag));
+  } else args.push('--density', String(density));
+  if (timingPath) args.push('--timing-segments', timingPath);
+  if (device === 'cpu' || device === 'cuda' || device === 'mps') args.push('--device', device);
+  return args;
+}
+
 async function runNoteforge(payload, onProgress = () => {}) {
-  const { root, python, density, consensus, device, bytes, name, cacheRoot } = payload;
+  const { root, python, density, consensus, device, style, timing, bytes, name, cacheRoot } = payload;
   checkPaths(root, python);
   if (!bytes || bytes.byteLength > MAX_AUDIO) throw Error('音频过大或为空');
+  const densityValue = Number(density), consensusValue = Number(consensus);
+  if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw Error('NoteForge 密度无效');
+  if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw Error('NoteForge 采样次数无效');
   const dir = await mkdtemp(join(tmpdir(), 'rpen-nf-'));
   const audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
   const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
   const features = join(cacheRoot || dir, 'noteforge-features', sha), out = join(dir, 'out');
   try {
     await writeFile(audio, Buffer.from(bytes));
-    const args = ['-m', 'noteforge.scripts.draft_song', '--audio', audio, '--mode', 'phira',
-      '--model', join(root, 'models', 'noteforge-r5.pt'),
-      '--plan', join(root, 'models', 'config', 'r5-inference.json'),
-      '--mert-source', join(root, 'models', 'mert2-source'),
-      '--features-dir', features, '--out-dir', out,
-      '--density', String(density), '--consensus', String(consensus), '--device', String(device || 'auto')];
+    const wanted = {};
+    for (const name of ['hold', 'flick', 'drag']) if (style && style[name] != null) { const value = Number(style[name]); if (!Number.isFinite(value) || value < 0 || value > 1) throw Error('NoteForge 键型占比无效'); wanted[name] = value; }
+    const curvePath = Object.keys(wanted).length ? join(dir, 'density-curve.json') : null;
+    if (curvePath) await writeFile(curvePath, JSON.stringify([{ start_s: 0, end_s: 1e9, density: densityValue }]));
+    const timingParts = Array.isArray(timing) ? timing.filter(part => Number.isFinite(part?.start_ms) && Number.isFinite(part?.bpm) && part.bpm > 0).sort((a, b) => a.start_ms - b.start_ms) : [];
+    const timingPath = timingParts.length ? join(dir, 'timing.json') : null;
+    if (timingPath) await writeFile(timingPath, JSON.stringify(timingParts.map(part => [Math.round(part.start_ms * 1000), Math.round(60_000_000 / part.bpm), Number(part.meter) || 4])));
+    const args = noteforgeArgs({ audio, root, density: densityValue, consensus: consensusValue, device, style: wanted, curvePath, timingPath, featuresDir: features, outDir: out });
     const result = await new Promise((resolvePromise, rejectPromise) => {
       const child = spawn(python, args, { cwd: root, windowsHide: true });
       const key = payload.id || String(child.pid); running.set(key, child);
@@ -77,7 +113,7 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
   ipcMain.handle('rpen-noteforge-probe', async (event, { root, python } = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
-    try { checkPaths(root, python); return { ok: true }; } catch (error) { return { ok: false, message: String(error.message) }; }
+    try { checkPaths(root, python); await probePython(root, python); return { ok: true, pythonPath: python, root }; } catch (error) { return { ok: false, message: String(error.message) }; }
   });
   ipcMain.handle('rpen-noteforge-cancel', async (event, id) => {
     if (!permitted(event)) return { ok: false };
@@ -90,4 +126,4 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
 }
 
-module.exports = { installNoteforgeCli, runNoteforge, locateRoot };
+module.exports = { installNoteforgeCli, runNoteforge, noteforgeArgs, locateRoot };

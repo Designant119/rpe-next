@@ -107,7 +107,11 @@ export class LocalNoteforge {
       const id = 'nf' + Math.random().toString(16).slice(2), off = globalThis.rpenNoteforge.onProgress?.(value => { if (value?.id === id && value.message) progress({ stage: 'running', message: value.message }); });
       try {
         progress({ stage: 'running', message: t('audio-noteforge.s3c7a1f4') });
-        const result = await cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', bytes: await blob.arrayBuffer(), name: 'chart.wav' });
+        const style = {};
+        if (options.noteforgeHoldRatio != null) style.hold = Number(options.noteforgeHoldRatio);
+        if (options.noteforgeFlickRatio != null) style.flick = Number(options.noteforgeFlickRatio);
+        if (options.noteforgeDragRatio != null) style.drag = Number(options.noteforgeDragRatio);
+        const result = await cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', style, timing: Array.isArray(options.timing) ? options.timing : [], bytes: await blob.arrayBuffer(), name: 'chart.wav' });
         if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
         const notes = capChords(offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes, options.noteforgeMaxChord);
         return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };

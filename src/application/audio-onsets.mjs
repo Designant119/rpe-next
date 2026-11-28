@@ -81,6 +81,7 @@ export class AudioOnsets extends EventTarget {
   }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
   applyPeaks(peaks, { positionX = 0, xs, lineIndex, draft = false } = {}) {
+    if (draft && this.draft) this.discardDraft();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;
     const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));

@@ -8,6 +8,8 @@ import { MAPPER_DEFAULTS, selectMapperPeaks, validateMapperSettings } from '../c
 import { NOTEFORGE_DEFAULTS, selectNoteforgePeaks, validateNoteforgeSettings, noteforgeBeatToSeconds, noteforgePlacementXs, placeNoteforgeNotes } from '../core/noteforge.mjs';
 import { agentTapNotes } from '../core/agent-chart.mjs';
 import { TempoMap } from '../core/tempo.mjs';
+import { beatValue } from '../core/beat.mjs';
+import { snapTime } from '../core/edit-grid.mjs';
 import { t } from '../i18n.mjs';
 
 const sameBeat = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => Number(value) === Number(right[index]));
@@ -16,7 +18,7 @@ const isDraftNote = note => Number(note.isFake) === 1 && draftColor(note);
 const takeDraftNote = (note, wanted) => { if (!isDraftNote(note)) return false; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) return false; wanted.splice(index, 1); return true; };
 
 export class AudioOnsets extends EventTarget {
-  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; }
+  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; }
   changed() { this.dispatchEvent(new Event('change')); }
   configure(options) {
     const merged = { ...this.options, ...options }; const next = validateNoteforgeSettings(merged); if (options.detector && options.detector !== this.options.detector && options.minConfidence === undefined) next.minConfidence = options.detector === 'ddc' ? .15 : .35;
@@ -84,8 +86,14 @@ export class AudioOnsets extends EventTarget {
     const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
     if (!Array.isArray(peaks) || !peaks.length) throw Error(t('audio-noteforge.s7b3c9e2'));
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
+    const division = Math.max(1, Number(this.getGrid?.()?.division) || 4);
+    const beats = peaks.map(peak => {
+      const seconds = Number(peak.seconds) - offset;
+      return this.options.noteforgeSnap ? beatValue(snapTime(seconds, division, tempo, factor)) : tempo.beat(seconds, factor);
+    });
+    const keys = this.options.noteforgeSnap ? beats.map(beat => beat.toFixed(6)) : peaks.map(peak => Number(peak.seconds).toFixed(6));
     if (Array.isArray(xs) && xs.length) {
-      const entries = peaks.map((peak, index) => ({ beat: tempo.beat(peak.seconds - offset, factor), x: xs[index] ?? positionX }));
+      const entries = peaks.map((peak, index) => ({ beat: beats[index], x: xs[index] ?? positionX }));
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
@@ -93,15 +101,15 @@ export class AudioOnsets extends EventTarget {
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
     const groups = new Map();
-    for (const peak of peaks) { const key = Number(peak.seconds).toFixed(6), group = groups.get(key); if (group) group.push(peak); else groups.set(key, [peak]); }
+    peaks.forEach((peak, index) => { const key = keys[index], group = groups.get(key); if (group) group.push(index); else groups.set(key, [index]); });
     const chords = [...groups.values()].filter(group => group.length > 1);
     if (chords.length) {
-      const entries = peaks.map(peak => {
-        const group = groups.get(Number(peak.seconds).toFixed(6)), slot = group.indexOf(peak), count = group.length;
+      const entries = peaks.map((peak, index) => {
+        const group = groups.get(keys[index]), slot = group.indexOf(index), count = group.length;
         const spacing = count > 1 ? Math.min(200, 1350 / (count - 1)) : 0, half = (count - 1) * spacing / 2;
         const center = count > 1 ? Math.max(-675 + half, Math.min(675 - half, positionX)) : positionX;
         const x = count > 1 ? center + (slot - (count - 1) / 2) * spacing : positionX;
-        return { beat: tempo.beat(peak.seconds - offset, factor), x: Math.max(-675, Math.min(675, x)) };
+        return { beat: beats[index], x: Math.max(-675, Math.min(675, x)) };
       });
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
@@ -109,7 +117,6 @@ export class AudioOnsets extends EventTarget {
       if (draft) this.draft = this.draftState(session, target, placed.added);
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
-    const beats = peaks.map(peak => tempo.beat(peak.seconds - offset, factor));
     const result = agentTapNotes(chart, target, beats, positionX, draft);
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));
     session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), result.chart);

@@ -64,6 +64,18 @@ test('排键模型的 X 原样取用，缺一个就报错而不是静默落到�
   assert.deepEqual(onsets.draft.notes.map(note => note.positionX), [250, 300]);
 });
 
+test('NoteForge 采音按开关吸附到当前编辑区网格，关闭后保留原始时刻', () => {
+  const grid = () => ({ division: 4 });
+  const snapped = new AudioOnsets({ getSession: () => new EditorSession(), getGrid: grid });
+  snapped.applyPeaks([{ seconds: .12 }, { seconds: .38 }], { lineIndex: 0, draft: true });
+  assert.deepEqual(snapped.draft.notes.map(note => beatValue(note.startTime)), [.25, .75]);
+  snapped.discardDraft();
+  const off = new AudioOnsets({ getSession: () => new EditorSession(), getGrid: grid });
+  off.configure({ noteforgeSnap: false });
+  off.applyPeaks([{ seconds: .13 }], { lineIndex: 0, draft: true });
+  assert.equal(beatValue(off.draft.notes[0].startTime), .26);
+});
+
 test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {
   let current = new EditorSession(); const onsets = new AudioOnsets({ getSession: () => current });
   const placed = onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, draft: true });

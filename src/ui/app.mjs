@@ -352,7 +352,7 @@ const spatialTool = new SpatialTool(element('#spatial-editor'), () => ({ session
 element('#spatial-tool').onclick = () => spatialTool.open();
 speedCurve = new SpeedCurvePanel(() => ({ session, timeline, preferences, editorPreferences }), { invalidate, pause: () => playback.pause() });
 const audioAnalysis = new AudioAnalysis(element('#audio-analysis-overlay'), () => timeline, () => audio, () => { persistEditor(); invalidate(); });
-const audioSources = new AudioSources(() => audio), audioOnsets = new AudioOnsets({ getTiming: sourceOffset => mapperTiming(session.chart, sourceOffset), getSession: () => session }); audioAnalysis.attachSources(audioSources, notify, audioOnsets);
+const audioSources = new AudioSources(() => audio), audioOnsets = new AudioOnsets({ getTiming: sourceOffset => mapperTiming(session.chart, sourceOffset), getSession: () => session, getGrid: () => ({ division: timeline.division }) }); audioAnalysis.attachSources(audioSources, notify, audioOnsets);
 audioAnalysis.requestFrame = () => invalidate();
 let noteHoverTimer = null;
 let noteHoverKey = null;

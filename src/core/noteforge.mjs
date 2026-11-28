@@ -17,6 +17,7 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgePython: 'python',
   noteforgeDevice: 'auto',
   layoutEnabled: false,
+  noteforgeSnap: true,
 });
 
 const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
@@ -42,6 +43,7 @@ export function validateNoteforgeSettings(settings) {
   if (!['auto', 'cpu', 'cuda'].includes(settings.noteforgeDevice)) throw Error(t('audio-noteforge.s7b2d5f8'));
   if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-noteforge.s4b7c2d9'));
+  if (typeof settings.noteforgeSnap !== 'boolean') throw Error(t('audio-noteforge.s9e2b5d8'));
   return { ...settings, noteforgeUrl: url };
 }
 

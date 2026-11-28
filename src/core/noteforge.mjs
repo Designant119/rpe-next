@@ -102,10 +102,11 @@ export function noteforgePlacementXs(peaks) {
 }
 
 // 按 placement3 的每个 x 落 Tap，同一时刻不同 x 允许并存（等于排成双押）。
+// 同拍同 x 已有正式音符（含 Flick/Drag）就不再插，否则重复预览→保留会把 Flick/Drag 叠在原位。
 export function placeNoteforgeNotes(chart, lineIndex, entries, draft = false) {
   const next = structuredClone(chart), line = next.judgeLineList[lineIndex];
   if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
-  const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${Number(note.positionX ?? 0).toFixed(3)}`));
+  const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2, 3, 4].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${Number(note.positionX ?? 0).toFixed(3)}`));
   const added = [];
   for (const entry of entries) {
     const beat = Number(entry.beat), x = Math.max(-675, Math.min(675, Number(entry.x) || 0));

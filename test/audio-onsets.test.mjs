@@ -11,7 +11,7 @@ import { AudioOnsets } from '../src/application/audio-onsets.mjs';
 import { ManualSaveQueue } from '../src/application/manual-save.mjs';
 import { ProjectEditClock } from '../src/platform/project-edit-clock.mjs';
 import { t } from '../src/i18n.mjs';
-import { noteforgePlacementXs } from '../src/core/noteforge.mjs';
+import { noteforgePlacementXs, placeNoteforgeNotes } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
@@ -94,6 +94,27 @@ test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Ta
   assert.throws(() => chord.configure({ noteforgeFlickRatio: 1, noteforgeDragRatio: 1 }), /不能超过/);
   assert.throws(() => chord.configure({ noteforgeHoldRatio: .5, noteforgeFlickRatio: .5, noteforgeDragRatio: .5 }), /不能超过/);
   assert.throws(() => chord.configure({ noteforgeTapRatio: .5, noteforgeHoldRatio: .3, noteforgeFlickRatio: .3, noteforgeDragRatio: .3 }), /不能超过/);
+});
+
+test('NoteForge 重复预览→保留：同拍同 x 已有正式 Flick/Drag 时不再叠放，去重只看位置不看键型', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  // 第一轮草稿保留后，Flick/Drag 成为正式音符。
+  const peaks = [{ seconds: .5, type: 'flick' }, { seconds: 1, type: 'drag' }];
+  assert.equal(onsets.applyPeaks(peaks, { lineIndex: 0, xs: [250, 300], draft: true }).added, 2);
+  assert.equal(onsets.keepDraft(), 2); assert.deepEqual(draftNotes(session).map(note => note.type), [3, 4]);
+  // 第二轮再遇到同样的候选：同位置已有正式音符就跳过，只有新位置落得下来。
+  const again = onsets.applyPeaks([...peaks, { seconds: 1.5, type: 'tap' }], { lineIndex: 0, xs: [250, 300, 250], draft: true });
+  assert.deepEqual([again.added, again.skipped], [1, 2]);
+  assert.deepEqual(onsets.draft.notes.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[3, 250, 1]]);
+  // 占用按位置算：正式 Tap/Hold 挡住后来的 Flick/Drag，正式 Flick/Drag 也挡住后来的 Tap/Hold。
+  onsets.applyPeaks([{ seconds: 0, type: 'tap' }, { seconds: 1.5, type: 'hold', endSeconds: 2 }], { lineIndex: 0, xs: [0, 0], draft: true });
+  assert.equal(onsets.keepDraft(), 2);
+  const placed = placeNoteforgeNotes(session.chart, 0, [
+    { beat: 0, x: 0, type: 'flick' }, { beat: 3, x: 0, type: 'drag' },
+    { beat: 1, x: 250, type: 'tap' }, { beat: 2, x: 300, type: 'hold', endBeat: 3 },
+    { beat: 5, x: 0, type: 'drag' },
+  ]);
+  assert.deepEqual(placed.added.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[5, 0, 4]]);
 });
 
 test('NoteForge 返回的 Tap 和 Hold 也会保留键型，Hold 用 end_ms 做尾拍', () => {

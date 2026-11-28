@@ -3,6 +3,7 @@ import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
 import { noteforgeBeatToSeconds, noteforgeSecondsToBeat } from '../core/noteforge.mjs';
 import { beatValue, formatBeat, fromNumber, parseBeat } from '../core/beat.mjs';
+import { evaluateNumericExpression } from '../core/numeric-expression.mjs';
 import { t } from '../i18n.mjs';
 
 const node = (tag, text = '', className = '') => { const element = document.createElement(tag); element.textContent = text; element.className = className; return element; };
@@ -114,11 +115,11 @@ export class AudioOnsetsPanel {
           const label = node('label', title, 'field'), input = node('input');
           input.setAttribute('aria-label', title); input.disabled = onsets.busy;
           if (rangeUnit === 'beats') {
-            input.type = 'text'; input.spellcheck = false; input.placeholder = 'xx:y/z'; input.value = formatBeat(fromNumber(Number(onsets.options[name]) || 0));
-            input.onchange = () => { try { this.setting(name, Number(beatValue(parseBeat(input.value)).toFixed(9))); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
+            input.type = 'text'; input.spellcheck = false; input.placeholder = 'xx:y/z'; input.dataset.numericExpression = 'beat'; input.value = formatBeat(fromNumber(Number(onsets.options[name]) || 0));
+            input.onchange = () => { try { const beat = parseBeat(input.value); this.setting(name, Number(beatValue(beat).toFixed(9))); input.value = formatBeat(beat); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
           } else {
-            input.type = 'number'; input.min = 0; input.max = 36000; input.step = .1; input.value = onsets.options[name];
-            input.onchange = () => { try { this.setting(name, Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
+            input.type = 'text'; input.inputMode = 'decimal'; input.dataset.numericExpression = 'number'; input.value = String(onsets.options[name]);
+            input.onchange = () => { try { const value = evaluateNumericExpression(input.value); this.setting(name, value); input.value = String(value); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
           }
           label.append(input); this.host.append(label);
         }

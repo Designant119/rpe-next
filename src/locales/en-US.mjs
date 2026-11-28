@@ -4297,6 +4297,7 @@ export default {
     'audio-noteforge.s6c1e9a4': "Seconds must be between 0 and 36000",
     'audio-noteforge.s3f7b2d8': "End must be greater than start",
     'audio-noteforge.s1e6b9d3': 'Environment ready',
+    'audio-noteforge.s4c7e1b9': 'Leave empty to auto-detect, e.g. D:\noteforge\noteforge-infer',
     'audio-noteforge.s6f1b8c4': 'NoteForge folder',
     'audio-noteforge.s9b2e5d1': 'Python executable',
     'audio-noteforge.s5c8f3a6': 'Device',

@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const { mkdtemp, writeFile, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, isAbsolute } = require('node:path');
+const { homedir } = require('node:os');
 const { createHash } = require('node:crypto');
 const { existsSync } = require('node:fs');
 
@@ -48,9 +49,22 @@ async function runNoteforge(payload, onProgress = () => {}) {
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
+function locateRoot(home = homedir()) {
+  const candidates = ['noteforge/noteforge-infer', 'noteforge-infer', 'Downloads/noteforge-infer', 'Desktop/noteforge-infer', 'Documents/noteforge-infer', 'source/repos/noteforge-infer', 'projects/noteforge-infer'];
+  for (const candidate of candidates) {
+    const path = join(home, candidate);
+    if (existsSync(join(path, 'noteforge')) && existsSync(join(path, 'models'))) return path;
+  }
+  return null;
+}
+
 function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   const permitted = event => event.sender === getWindow()?.webContents && event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith(origin + '/');
   const send = value => { const win = getWindow(); if (win && !win.isDestroyed()) win.webContents.send('rpen-noteforge-progress', value); };
+  ipcMain.handle('rpen-noteforge-locate', async event => {
+    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    return { ok: true, root: locateRoot() };
+  });
   ipcMain.handle('rpen-noteforge-probe', async (event, { root, python } = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
     try { checkPaths(root, python); return { ok: true }; } catch (error) { return { ok: false, message: String(error.message) }; }
@@ -66,4 +80,4 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
 }
 
-module.exports = { installNoteforgeCli, runNoteforge };
+module.exports = { installNoteforgeCli, runNoteforge, locateRoot };

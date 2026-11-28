@@ -4291,6 +4291,7 @@ export default {
     'audio-noteforge.s6c1e9a4': "区间秒数要在 0～36000 之间",
     'audio-noteforge.s3f7b2d8': "终点要大于起点",
     'audio-noteforge.s1e6b9d3': '环境可用',
+    'audio-noteforge.s4c7e1b9': '留空自动找，比如 D:\noteforge\noteforge-infer',
     'audio-noteforge.s6f1b8c4': 'NoteForge 目录',
     'audio-noteforge.s9b2e5d1': 'Python 可执行文件',
     'audio-noteforge.s5c8f3a6': '推理设备',

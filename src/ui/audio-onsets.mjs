@@ -183,7 +183,7 @@ export class AudioOnsetsPanel {
     });
     insert.disabled = onsets.busy || this.pending || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
     if (isNoteforge) {
-      const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
+      const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); if (onsets.busy) actionRow.append(this.button(t('audio-onsets.sed40b99'), () => onsets.cancel())); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
       if (draft) {
         const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { const removed = onsets.discardDraft(); this.statusText = t('audio-noteforge.s8c4e1b9', { p0: removed }); });
         discard.disabled = onsets.busy || this.pending; discardRow.append(discard); this.host.append(discardRow);

@@ -13,6 +13,23 @@ const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', abort, { once: true });
 });
 
+// 桌面 CLI 走 IPC，请求本身中断不了：取消和超时都先让主进程杀掉 Python，再从这里抢先抛错，不等子进程退出。
+function runCli(task, { signal, cancel, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => { signal?.removeEventListener('abort', abort); clearTimeout(timer); };
+    const settle = (error, value) => { cleanup(); error ? reject(error) : resolve(value); };
+    const fail = (error, kill) => { try { kill?.(); } finally { settle(error); } };
+    const aborted = () => Object.assign(Error(t('audio-noteforge.s2d7c9f3')), { name: 'AbortError' });
+    const abort = () => fail(aborted(), cancel);
+    const timeout = () => fail(Error(t('audio-noteforge.s0d1b6e9')), cancel);
+    if (signal?.aborted) return fail(aborted());
+    signal?.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(timeout, timeoutMs);
+    try { task().then(value => settle(null, value), error => settle(error)); } catch (error) { settle(error); }
+  });
+}
+
 // 只跑一段时，把音频裁出来，省时间；笔记时间再整体加回去。
 function sliceBuffer(buffer, fromSeconds, toSeconds) {
   const rate = buffer.sampleRate, total = buffer.length;
@@ -111,7 +128,8 @@ export class LocalNoteforge {
         if (options.noteforgeHoldRatio != null) style.hold = Number(options.noteforgeHoldRatio);
         if (options.noteforgeFlickRatio != null) style.flick = Number(options.noteforgeFlickRatio);
         if (options.noteforgeDragRatio != null) style.drag = Number(options.noteforgeDragRatio);
-        const result = await cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', style, timing: Array.isArray(options.timing) ? options.timing : [], bytes: await blob.arrayBuffer(), name: 'chart.wav' });
+        const bytes = await blob.arrayBuffer();
+        const result = await runCli(() => cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', style, timing: Array.isArray(options.timing) ? options.timing : [], bytes, name: 'chart.wav' }), { signal, cancel: () => globalThis.rpenNoteforge.cancel(id).catch(() => {}), timeoutMs: MAX_WAIT });
         if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
         const notes = capChords(offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes, options.noteforgeMaxChord);
         return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };

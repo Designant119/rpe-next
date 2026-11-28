@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
+import { LocalNoteforge } from '../src/platform/noteforge.mjs';
+import { AudioOnsetsPanel } from '../src/ui/audio-onsets.mjs';
+import { t } from '../src/i18n.mjs';
+
+const buffer = (seconds = 1) => { const length = Math.round(seconds * 8000), data = new Float32Array(length); return { duration: seconds, length, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => data }; };
+const options = { noteforgeLevel: 4, noteforgeSamples: 1, timing: [] };
+const aborted = { name: 'AbortError', message: t('audio-noteforge.s2d7c9f3') };
+
+// 桌面桥：run 记下请求后交给测试控制，cancel 只记 id；onProgress 订阅后原样退订。
+function bridge(context, run) {
+  const calls = { run: [], cancel: [] };
+  globalThis.rpenNoteforge = { run: payload => { calls.run.push(payload); return run(payload); }, cancel: id => { calls.cancel.push(id); return Promise.resolve({ ok: true }); }, onProgress: () => () => {} };
+  context.after(() => { delete globalThis.rpenNoteforge; });
+  return calls;
+}
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('桌面 NoteForge 生成中取消：通知主进程杀掉子进程并抛 AbortError，不返回草稿，监听不残留', async context => {
+  const begun = deferred(), calls = bridge(context, () => { begun.resolve(); return new Promise(() => {}); });
+  const controller = new AbortController(), pending = new LocalNoteforge().analyze(buffer(), options, controller.signal);
+  await begun.promise; controller.abort();
+  await assert.rejects(pending, aborted);
+  assert.deepEqual(calls.cancel, calls.run.map(payload => payload.id));
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+test('桌面 NoteForge 生成满 45 分钟才按超时处理：通知主进程杀掉子进程，不返回草稿', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const begun = deferred(), calls = bridge(context, () => { begun.resolve(); return new Promise(() => {}); });
+  const controller = new AbortController(); let settled = false;
+  const pending = new LocalNoteforge().analyze(buffer(), options, controller.signal); pending.then(() => { settled = true; }, () => { settled = true; });
+  context.mock.timers.tick(0); await begun.promise;
+  context.mock.timers.tick(45 * 60 * 1000 - 1);
+  assert.equal(settled, false); assert.deepEqual(calls.cancel, []);
+  context.mock.timers.tick(1);
+  await assert.rejects(pending, { message: t('audio-noteforge.s0d1b6e9') });
+  assert.deepEqual(calls.cancel, calls.run.map(payload => payload.id));
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+test('桌面 NoteForge 正常生成完返回草稿，不打断子进程，监听和计时器用完即清', async context => {
+  const calls = bridge(context, async () => ({ ok: true, notes: [{ time_ms: 1000, end_ms: 1500, type: 1 }] }));
+  const controller = new AbortController();
+  const result = await new LocalNoteforge().analyze(buffer(), options, controller.signal);
+  assert.equal(result.engine, 'noteforge-cli'); assert.deepEqual(result.notes, [{ time_ms: 1000, end_ms: 1500, type: 1 }]);
+  assert.deepEqual(calls.cancel, []); assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+test('桌面 NoteForge 请求同步失败时错误原样传出，不误发 cancel，监听照样清掉', async context => {
+  const calls = bridge(context, () => { throw Error('ipc down'); });
+  const controller = new AbortController();
+  await assert.rejects(new LocalNoteforge().analyze(buffer(), options, controller.signal), /ipc down/);
+  assert.deepEqual(calls.cancel, []); assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+class FakeElement {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; this.disabled = false; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children.splice(0, this.children.length, ...nodes); }
+  setAttribute(name, value) { this[name] = String(value); }
+}
+const elements = root => [root, ...root.children.flatMap(elements)];
+
+test('NoteForge 采音面板生成中显示取消按钮，点击走 onsets.cancel()，空闲时不显示', async context => {
+  const previous = { document: globalThis.document, Option: globalThis.Option };
+  globalThis.document = { createElement: tag => new FakeElement(tag) }; globalThis.Option = class extends FakeElement { constructor(text, value) { super('option'); this.text = text; this.value = value; } };
+  context.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+  bridge(context, () => new Promise(() => {}));
+  const onsets = new EventTarget(); let cancelled = 0;
+  Object.assign(onsets, { options: { detector: 'noteforge', noteforgeLevel: 4, noteforgeSamples: 1, noteforgeMaxChord: 1, noteforgeRangeUnit: 'seconds', noteforgeStart: 0, noteforgeEnd: 0, minGap: .02, minConfidence: .35 }, detector: {}, mapper: {}, configure() {}, getSession: () => null, cancel() { cancelled++; } });
+  const panel = new AudioOnsetsPanel(onsets, { original: {} }, () => {});
+  const cancelButtons = () => elements(panel.host).filter(element => element.tag === 'button' && element.textContent === t('audio-onsets.sed40b99'));
+  assert.equal(cancelButtons().length, 0);
+  onsets.busy = true; onsets.dispatchEvent(new Event('change'));
+  const [cancel] = cancelButtons(); assert.ok(cancel, '生成中应有取消按钮');
+  await cancel.onclick(); assert.equal(cancelled, 1);
+  onsets.busy = false; onsets.dispatchEvent(new Event('change'));
+  assert.equal(cancelButtons().length, 0);
+});

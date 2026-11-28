@@ -74,6 +74,22 @@ test('Hold 的尾拍不是有效数值（null/undefined/空串/false/[]）时落
   assert.equal(held.added[0].type, 2); assert.equal(beatValue(held.added[0].endTime), 3);
 });
 
+test('同拍同位置去重：X 统一按 epsilon 比较，浮点噪声不另起位置；正式 Tap/Hold/Flick/Drag 都占位，不看键型', () => {
+  // 0.1 + 0.2 = 0.30000000000000004：严格相等会把它当成另一个位置，在同拍再叠一个 Tap。
+  const noisy = createChart(); noisy.judgeLineList[0].notes = [createNote(1, 1, .1 + .2), createNote(2, 4, .1 + .2, 6)];
+  assert.equal(agentTapNotes(noisy, 0, [1, 5], .3).count, 0, '同拍同 x 的 Tap 和 Hold 身体都被挡住');
+  // 正式 Flick/Drag 也占位：修复前 existing 只收 Tap/Hold，同拍的 Flick/Drag 会再叠一层。
+  const chart = createChart(); chart.judgeLineList[0].notes = [createNote(3, 2, 50), createNote(4, 3, 50), createNote(1, 4, 50)];
+  assert.deepEqual(agentTapNotes(chart, 0, [2, 3, 4, 5], 50, false, ['flick', 'drag', 'tap', 'tap']).added.map(note => [beatValue(note.startTime), note.type]), [[5, 1]]);
+  // 反过来：正式 Tap 挡住后来的 Flick/Drag，正式 Flick 也挡住后来的 Tap。
+  const mixed = createChart(); mixed.judgeLineList[0].notes = [createNote(1, 1, 0), createNote(3, 2, 0)];
+  assert.equal(agentTapNotes(mixed, 0, [1, 2], 0, false, ['flick', 'tap']).count, 0);
+  // 假音符不占位；离得够远的 x 不算同一位置。
+  const fake = createChart(); fake.judgeLineList[0].notes = [{ ...createNote(3, 1, 0), isFake: 1 }];
+  assert.deepEqual(agentTapNotes(fake, 0, [1], 0, false, ['flick']).added.map(note => note.type), [3]);
+  assert.equal(agentTapNotes(chart, 0, [2, 3], 50 + 1e-4, false, ['flick', 'drag']).count, 2);
+});
+
 test('持续伴奏和噪声背景下仍能找到弱起音，不把底噪每帧都当成音符', async () => {
   const times = [.5, 1, 1.5, 2, 2.5, 3], data = attacks(times, 4, [.5, .2, .3, .15, .4, .2]), rate = 12000;
   let state = 1;

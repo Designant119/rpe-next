@@ -172,6 +172,17 @@ test('NoteForge 重复预览→保留：同拍同 x 已有正式 Flick/Drag 时�
   assert.deepEqual(placed.added.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[5, 0, 4]]);
 });
 
+test('NoteForge 不排键时重复预览→保留：无 xs 路径上同拍同 x 已有正式 Flick/Drag，同样不再叠放', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  const peaks = [{ seconds: .5, type: 'flick' }, { seconds: 1, type: 'drag' }];
+  assert.equal(onsets.applyPeaks(peaks, { lineIndex: 0, draft: true }).added, 2);
+  assert.equal(onsets.keepDraft(), 2); assert.deepEqual(draftNotes(session).map(note => note.type), [3, 4]);
+  // 第二轮再遇到同样的候选：同位置已有正式 Flick/Drag 就跳过，只有新拍落得下来。
+  const again = onsets.applyPeaks([...peaks, { seconds: 1.5, type: 'tap' }], { lineIndex: 0, draft: true });
+  assert.deepEqual([again.added, again.skipped], [1, 2]);
+  assert.deepEqual(onsets.draft.notes.map(note => [beatValue(note.startTime), note.type]), [[3, 1]]);
+});
+
 test('NoteForge 返回的 Tap 和 Hold 也会保留键型，Hold 用 end_ms 做尾拍', () => {
   const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
   const placed = onsets.applyPeaks([{ seconds: .5, type: 'tap' }, { seconds: 1, type: 'hold', endSeconds: 1.5 }, { seconds: 2, type: 'flick' }], { lineIndex: 0, draft: true });

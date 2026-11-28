@@ -106,8 +106,10 @@ export function agentCircle(chart, options) {
 }
 export function agentTapNotes(chart, lineIndex, beats, positionX = 0, draft = false, types = null, ends = null) {
   const next = structuredClone(chart), line = next.judgeLineList[lineIndex]; if (!line) throw Error(t('agent-chart.s181a573'));
-  const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type) && note.positionX === positionX).map(note => beatValue(note.startTime).toFixed(6)));
-  const holds = new IntervalIndex((line.notes ?? []).filter(note => !note.isFake && note.type === 2 && Math.abs(note.positionX - positionX) < 1e-7), note => beatValue(note.startTime), note => beatValue(note.endTime));
+  // 同一位置的判定两处共用：X 统一用 epsilon 比较（严格相等会被浮点噪声漏掉），占位只看位置不看键型，Tap/Hold/Flick/Drag 都算。
+  const atPosition = note => !note.isFake && Math.abs(note.positionX - positionX) < 1e-7, notes = line.notes ?? [];
+  const existing = new Set(notes.filter(note => atPosition(note) && [1, 2, 3, 4].includes(note.type)).map(note => beatValue(note.startTime).toFixed(6)));
+  const holds = new IntervalIndex(notes.filter(note => atPosition(note) && note.type === 2), note => beatValue(note.startTime), note => beatValue(note.endTime));
   const added = [];
   // Hold 尾拍只认真正的有限数值：null/''/false/[] 经 Number() 都会变成 0，负拍上的 Hold 会被当成“Hold 到第 0 拍”。
   const holdEnd = rawEnd => typeof rawEnd === 'number' && Number.isFinite(rawEnd) ? rawEnd : NaN;

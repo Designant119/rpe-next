@@ -4301,6 +4301,8 @@ export default {
     'audio-noteforge.s6e9d1b7': 'Max notes at once',
     'audio-noteforge.s7d3e9a1': 'Notes beyond this count at the same moment are dropped.',
     'audio-noteforge.s8f3a6c2': 'Max notes at once must be 1 to 8',
+    'audio-noteforge.s2b8d6e1': 'Choose Python',
+    'audio-noteforge.s7a2f9c4': 'Current: {p0}',
     'audio-noteforge.s6f1b8c4': 'NoteForge folder',
     'audio-noteforge.s9b2e5d1': 'Python executable',
     'audio-noteforge.s5c8f3a6': 'Device',

@@ -65,6 +65,11 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
     return { ok: true, root: locateRoot() };
   });
+  ipcMain.handle('rpen-noteforge-choosePython', async event => {
+    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    const result = await require('electron').dialog.showOpenDialog(getWindow(), { properties: ['openFile'], filters: process.platform === 'win32' ? [{ name: 'Python', extensions: ['exe'] }] : [] });
+    return { ok: true, path: result.canceled ? null : result.filePaths[0] ?? null };
+  });
   ipcMain.handle('rpen-noteforge-probe', async (event, { root, python } = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
     try { checkPaths(root, python); return { ok: true }; } catch (error) { return { ok: false, message: String(error.message) }; }

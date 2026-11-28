@@ -4295,6 +4295,8 @@ export default {
     'audio-noteforge.s6e9d1b7': '最多多押数',
     'audio-noteforge.s7d3e9a1': '同一时刻超过这个数的落点直接删掉。',
     'audio-noteforge.s8f3a6c2': '最多多押数要在 1 到 8 之间',
+    'audio-noteforge.s2b8d6e1': '选择 Python',
+    'audio-noteforge.s7a2f9c4': '当前：{p0}',
     'audio-noteforge.s6f1b8c4': 'NoteForge 目录',
     'audio-noteforge.s9b2e5d1': 'Python 可执行文件',
     'audio-noteforge.s5c8f3a6': '推理设备',

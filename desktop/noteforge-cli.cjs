@@ -1,0 +1,69 @@
+// 桌面版 NoteForge：像 mapper 那样按次起 Python 子进程，跑完就退，不常驻。
+const { spawn } = require('node:child_process');
+const { mkdtemp, writeFile, readFile, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join, isAbsolute } = require('node:path');
+const { createHash } = require('node:crypto');
+const { existsSync } = require('node:fs');
+
+const running = new Map();
+const MAX_AUDIO = 256 * 1024 * 1024;
+
+function checkPaths(root, python) {
+  if (typeof root !== 'string' || !root || root.length > 400) throw Error('先填 NoteForge 目录（noteforge-infer 那一层）');
+  if (!isAbsolute(root)) throw Error('NoteForge 目录必须是绝对路径');
+  if (!existsSync(join(root, 'noteforge')) || !existsSync(join(root, 'models'))) throw Error('这个目录里没有 noteforge/ 和 models/');
+  if (typeof python !== 'string' || !python || python.length > 400) throw Error('Python 路径无效');
+}
+
+async function runNoteforge(payload, onProgress = () => {}) {
+  const { root, python, density, consensus, device, bytes, name, cacheRoot } = payload;
+  checkPaths(root, python);
+  if (!bytes || bytes.byteLength > MAX_AUDIO) throw Error('音频过大或为空');
+  const dir = await mkdtemp(join(tmpdir(), 'rpen-nf-'));
+  const audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
+  const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+  const features = join(cacheRoot || dir, 'noteforge-features', sha), out = join(dir, 'out');
+  try {
+    await writeFile(audio, Buffer.from(bytes));
+    const args = ['-m', 'noteforge.scripts.draft_song', '--audio', audio, '--mode', 'phira',
+      '--model', join(root, 'models', 'noteforge-r5.pt'),
+      '--plan', join(root, 'models', 'config', 'r5-inference.json'),
+      '--mert-source', join(root, 'models', 'mert2-source'),
+      '--features-dir', features, '--out-dir', out,
+      '--density', String(density), '--consensus', String(consensus), '--device', String(device || 'auto')];
+    const result = await new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(python, args, { cwd: root, windowsHide: true });
+      const key = payload.id || String(child.pid); running.set(key, child);
+      let stderr = '';
+      child.stdout.on('data', chunk => onProgress(String(chunk).trim().slice(0, 300)));
+      child.stderr.on('data', chunk => { stderr += chunk; onProgress(String(chunk).trim().slice(-300)); });
+      child.on('error', error => { running.delete(key); rejectPromise(Error('起不来 Python：' + error.message)); });
+      child.on('close', code => { running.delete(key); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
+    });
+    const file = await readFile(join(out, 'draft-events.json'), 'utf8');
+    const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
+    if (!notes.length) throw Error('NoteForge 没有产出音符');
+    return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
+  const permitted = event => event.sender === getWindow()?.webContents && event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith(origin + '/');
+  const send = value => { const win = getWindow(); if (win && !win.isDestroyed()) win.webContents.send('rpen-noteforge-progress', value); };
+  ipcMain.handle('rpen-noteforge-probe', async (event, { root, python } = {}) => {
+    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    try { checkPaths(root, python); return { ok: true }; } catch (error) { return { ok: false, message: String(error.message) }; }
+  });
+  ipcMain.handle('rpen-noteforge-cancel', async (event, id) => {
+    if (!permitted(event)) return { ok: false };
+    const child = running.get(id); if (child) child.kill(); return { ok: Boolean(child) };
+  });
+  ipcMain.handle('rpen-noteforge-run', async (event, payload = {}) => {
+    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    try { return await runNoteforge({ ...payload, cacheRoot: join(require('electron').app.getPath('userData'), 'noteforge-cache') }, value => send({ id: payload.id, message: value })); }
+    catch (error) { return { ok: false, message: String(error?.message ?? error) }; }
+  });
+}
+
+module.exports = { installNoteforgeCli, runNoteforge };

@@ -29,6 +29,7 @@ else {
   const cancelAgentNetwork = require('./agent-network.cjs').installAgentNetwork({ ipcMain, net, origin, window: () => mainWindow });
   require('./agent-capture.cjs').installAgentCapture({ ipcMain, origin, window: () => mainWindow });
   require('./local-service.cjs').installLocalService({ ipcMain, origin, window: () => mainWindow });
+  require('./noteforge-cli.cjs').installNoteforgeCli({ ipcMain, origin, window: () => mainWindow });
   const endEditorCapture = require('./editor-capture.cjs').installEditorCapture({ ipcMain, origin, nativeImage, window: () => mainWindow });
   const stopPerformanceMonitor = require('./performance-monitor.cjs').installPerformanceMonitor({ app, ipcMain, origin, window: () => mainWindow });
   app.on('before-quit', cancelAgentNetwork);

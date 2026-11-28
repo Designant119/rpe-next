@@ -1,4 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('rpenNoteforge', {
+  version: 1,
+  run: payload => ipcRenderer.invoke('rpen-noteforge-run', payload),
+  cancel: id => ipcRenderer.invoke('rpen-noteforge-cancel', id),
+  probe: payload => ipcRenderer.invoke('rpen-noteforge-probe', payload),
+  onProgress: callback => { const handler = (event, value) => callback(value); ipcRenderer.on('rpen-noteforge-progress', handler); return () => ipcRenderer.removeListener('rpen-noteforge-progress', handler); },
+});
 contextBridge.exposeInMainWorld('rpenLocalService', { version: 1, request: request => ipcRenderer.invoke('rpen-local-service', request) });
 contextBridge.exposeInMainWorld('rpenChartExport', { version: 1, save: (name, bytes) => ipcRenderer.invoke('rpen-chart-export', name, bytes) });
 contextBridge.exposeInMainWorld('rpenEditorCapture', {

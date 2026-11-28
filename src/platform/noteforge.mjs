@@ -69,6 +69,10 @@ export class LocalNoteforge {
   }
 
   async probe(options) {
+    if (globalThis.rpenNoteforge?.probe) {
+      const result = await globalThis.rpenNoteforge.probe({ root: options.noteforgeRoot, python: options.noteforgePython });
+      return { ready: Boolean(result?.ok), message: result?.ok ? t('audio-noteforge.s1e6b9d3') : result?.message ?? t('audio-noteforge.s4f9c1d6', { p0: '' }) };
+    }
     const payload = await this.request('/v1/health', options, { method: 'GET' });
     return { ready: Boolean(payload?.ready), message: payload?.ready ? t('audio-noteforge.s0e5b7a2') : t('audio-noteforge.s4f9c1d6', { p0: payload?.reason ?? payload?.missing?.join(', ') ?? '' }) , ...payload };
   }
@@ -86,6 +90,18 @@ export class LocalNoteforge {
     const blob = await pcmWave(audioBuffer, () => Boolean(signal?.aborted));
     if (!blob) throw Object.assign(Error(t('audio-noteforge.s2d7c9f3')), { name: 'AbortError' });
     checkAgentSignal(signal);
+
+    const cli = globalThis.rpenNoteforge?.run;
+    if (cli) {
+      const id = 'nf' + Math.random().toString(16).slice(2), off = globalThis.rpenNoteforge.onProgress?.(value => { if (value?.id === id && value.message) progress({ stage: 'running', message: value.message }); });
+      try {
+        progress({ stage: 'running', message: t('audio-noteforge.s3c7a1f4') });
+        const result = await cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', bytes: await blob.arrayBuffer(), name: 'chart.wav' });
+        if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
+        const notes = offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes;
+        return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };
+      } finally { off?.(); }
+    }
 
     progress({ stage: 'upload', message: t('audio-noteforge.s9e4b2c7') });
     const audio = await this.request('/v1/audio', options, { method: 'POST', file: { name: 'chart.wav', type: 'audio/wav', blob } }, signal);

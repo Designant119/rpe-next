@@ -8,6 +8,9 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeSamples: 8,
   noteforgeStart: 0,
   noteforgeEnd: 0,
+  noteforgeRoot: '',
+  noteforgePython: 'python',
+  noteforgeDevice: 'auto',
 });
 
 const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
@@ -27,6 +30,9 @@ export function validateNoteforgeSettings(settings) {
   if (!Number.isSafeInteger(settings.noteforgeSamples) || settings.noteforgeSamples < 1 || settings.noteforgeSamples > 16) throw Error(t('audio-noteforge.s9d0b4a6'));
   for (const key of ['noteforgeStart', 'noteforgeEnd']) if (!Number.isFinite(settings[key]) || settings[key] < 0 || settings[key] > 36000) throw Error(t('audio-noteforge.s6c1e9a4'));
   if (Number(settings.noteforgeEnd) > 0 && Number(settings.noteforgeEnd) <= Number(settings.noteforgeStart)) throw Error(t('audio-noteforge.s3f7b2d8'));
+  if (typeof settings.noteforgeRoot !== 'string' || settings.noteforgeRoot.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
+  if (typeof settings.noteforgePython !== 'string' || settings.noteforgePython.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
+  if (!['auto', 'cpu', 'cuda'].includes(settings.noteforgeDevice)) throw Error(t('audio-noteforge.s7b2d5f8'));
   return { ...settings, noteforgeUrl: url };
 }
 

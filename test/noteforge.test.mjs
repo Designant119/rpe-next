@@ -182,3 +182,42 @@ test('其他采音方式的“预览”按钮在解析阶段也显示“取消�
   stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running;
   assert.equal(panel.pending, false);
 });
+
+// 桌面桥上带 cache 的假环境：calls 记下每次调用，clearResult 决定清理的返回。
+function cacheBridge(context, clearResult) {
+  const calls = []; let bytes = 3.5 * 1024 ** 2;
+  globalThis.rpenNoteforge = { run() {}, cache: async action => { calls.push(action); if (action === 'status') return { ok: true, bytes, files: 2 }; const result = clearResult ?? { ok: true, bytes, files: 2 }; bytes = result.ok ? 0 : bytes; return result; } };
+  context.after(() => { delete globalThis.rpenNoteforge; });
+  return calls;
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('NoteForge 面板显示特征缓存占用并提供清理：生成中按钮禁用，确认后清掉并提示释放量，清空后显示 0', async context => {
+  fakeDom(context);
+  const previousConfirm = globalThis.confirm; globalThis.confirm = () => true; context.after(() => { if (previousConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = previousConfirm; });
+  const calls = cacheBridge(context), stuck = stuckSources(), onsets = stubOnsets(), notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  const texts = () => elements(panel.host).map(element => element.textContent), clear = () => buttonsWith(panel, t('audio-noteforge.s40e95c2'))[0];
+  assert.ok(clear(), '桌面 CLI 模式应有清理按钮'); assert.equal(clear().disabled, true, '占用还没取到前按钮禁用');
+  await settle();
+  assert.deepEqual(calls, ['status'], '占用只取一次'); assert.ok(texts().includes(t('audio-noteforge.se9eec1d', { p0: '3.5' })), '显示占用'); assert.equal(clear().disabled, false);
+  // 生成中不能清。
+  onsets.busy = true; onsets.dispatchEvent(new Event('change')); assert.equal(clear().disabled, true); onsets.busy = false; onsets.dispatchEvent(new Event('change'));
+  await clear().onclick();
+  assert.deepEqual(calls, ['status', 'clear']); assert.equal(panel.statusText, t('audio-noteforge.saddeb9b', { p0: '3.5' }));
+  assert.ok(texts().includes(t('audio-noteforge.se9eec1d', { p0: '0.0' })), '清空后显示 0'); assert.equal(clear().disabled, true, '清空后按钮禁用'); assert.deepEqual(notices, []);
+  // 采音会写入特征缓存：采音结束后重新取一次占用。
+  const running = panel.analyze({ apply: false }); stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running; await settle();
+  assert.deepEqual(calls.slice(0, 2), ['status', 'clear']); assert.equal(calls.length, 3, '采音后应重新统计一次'); assert.equal(calls.at(-1), 'status');
+});
+
+test('NoteForge 特征缓存清理：取消确认不动缓存；主进程拒绝（如正在生成）时提示原因', async context => {
+  fakeDom(context);
+  let confirmed = false; const previousConfirm = globalThis.confirm; globalThis.confirm = () => confirmed; context.after(() => { if (previousConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = previousConfirm; });
+  const calls = cacheBridge(context, { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' }), onsets = stubOnsets(), notices = [], panel = new AudioOnsetsPanel(onsets, { original: {} }, (...args) => notices.push(args));
+  const clear = () => buttonsWith(panel, t('audio-noteforge.s40e95c2'))[0];
+  await settle(); assert.equal(clear().disabled, false);
+  await clear().onclick(); assert.deepEqual(calls, ['status'], '取消确认不应调用清理');
+  confirmed = true; await clear().onclick();
+  assert.deepEqual(calls, ['status', 'clear']); assert.deepEqual(notices, [['NoteForge 正在生成，结束后再清理缓存', 'error']]);
+  assert.ok(elements(panel.host).map(element => element.textContent).includes(t('audio-noteforge.se9eec1d', { p0: '3.5' })), '清理失败占用保持原值');
+});

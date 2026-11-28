@@ -98,8 +98,28 @@ export class AudioOnsetsPanel {
       throw error;
     } finally {
       if (this.resolving === controller) { this.resolving = null; this.pending = false; }
+      // 采音会往特征缓存里写，结束后重新取一次占用。
+      if (this.onsets.options.detector === 'noteforge') this.cacheBytes = undefined;
       this.render();
     }
+  }
+  // 特征缓存（userData/noteforge-cache）只增不减：显示占用并给清理入口。占用异步取，取到后重绘一次。
+  refreshCacheUsage() {
+    if (this.cacheBytes !== undefined || this.cacheLoading || !globalThis.rpenNoteforge?.cache) return;
+    this.cacheLoading = true;
+    globalThis.rpenNoteforge.cache('status').then(result => { this.cacheBytes = result?.ok ? result.bytes : null; }, () => { this.cacheBytes = null; })
+      .finally(() => { this.cacheLoading = false; this.render(); });
+  }
+  cacheControls() {
+    this.refreshCacheUsage();
+    const row = node('div', '', 'audio-source-actions'), clear = this.button(t('audio-noteforge.s40e95c2'), async () => {
+      if (!confirm(t('audio-noteforge.s0d84d80'))) return;
+      const result = await globalThis.rpenNoteforge.cache('clear'); if (!result?.ok) throw Error(result?.message ?? '');
+      this.cacheBytes = 0; this.statusText = t('audio-noteforge.saddeb9b', { p0: (result.bytes / 1024 ** 2).toFixed(1) });
+    });
+    clear.disabled = this.onsets.busy || this.pending || this.configuring || !this.cacheBytes;
+    row.append(clear);
+    return [row, node('p', this.cacheBytes == null ? '' : t('audio-noteforge.se9eec1d', { p0: (this.cacheBytes / 1024 ** 2).toFixed(1) }), 'hint')];
   }
   render() {
     const onsets = this.onsets, detector = onsets.options.detector, isMapper = detector === 'mapper', isNoteforge = detector === 'noteforge', backend = this.backend(), bridged = Boolean(globalThis.rpenLocalService?.request), cli = Boolean(globalThis.rpenNoteforge?.run); this.host.replaceChildren(); this.host.append(node('h3', t('audio-onsets.s239ca8d')));
@@ -171,7 +191,7 @@ export class AudioOnsetsPanel {
     if (isNoteforge) {
       if (!cli) { const controls = node('div', '', 'audio-source-actions'), probe = this.button(t('audio-noteforge.s0b4f6c8'), () => this.probeNoteforge()); probe.disabled = this.configuring; controls.append(probe); this.host.append(controls); }
       if (!bridged && !cli) this.host.append(node('p', t('audio-noteforge.s6d9c2e7'), 'hint'));
-      if (cli) this.host.append(node('p', t('audio-noteforge.s8b7e2c5'), 'hint'));
+      if (cli) { this.host.append(node('p', t('audio-noteforge.s8b7e2c5'), 'hint')); this.host.append(...this.cacheControls()); }
     } else {
       const environment = node('details'); environment.open = this.expanded ?? false; environment.ontoggle = () => { this.expanded = environment.open; }; environment.append(node('summary', isMapper ? t('audio-onsets.saffa87a') : t('audio-onsets.s1f67372')));
       if (backend.bridge) {

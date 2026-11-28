@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -147,4 +147,28 @@ test('桌面 NoteForge 自动定位复用目录校验：缺模型文件的目录
   for (const file of files) {
     await rm(join(first, file)); assert.equal(locateRoot(home), second, `缺 ${file} 的目录不返回`); await writeFile(join(first, file), '');
   }
+});
+
+test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后归零；生成中拒绝清理；只接受当前窗口主框架', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'rpe-nf-cache-')); context.after(() => rm(home, { recursive: true, force: true }));
+  const cacheRoot = join(home, 'noteforge-cache'), handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }, event = { sender: contents, senderFrame: frame };
+  installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }), cacheRoot });
+  const cache = (request, sender = event) => handlers.get('rpen-noteforge-cache')(sender, request);
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0 }, '目录还不存在时占用为 0');
+  const features = join(cacheRoot, 'noteforge-features');
+  await mkdir(join(features, 'abc'), { recursive: true }); await writeFile(join(features, 'abc', 'features.npz'), Buffer.alloc(2048, 1)); await mkdir(join(features, 'def')); await writeFile(join(features, 'def', 'features.npz'), Buffer.alloc(1024, 2));
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 3072, files: 2 });
+  assert.deepEqual(await cache({ action: 'clear' }, { sender: {}, senderFrame: {} }), { ok: false, message: '请求来源无效' }); assert.ok(existsSync(join(features, 'abc')), '越权调用不删文件');
+  // 生成中拒绝清理：Python 正往缓存里写。
+  const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
+  const failure = runNoteforge({ ...payload, id: 'nf-cache' }, child.onProgress).catch(error => error);
+  await begun.promise; assert.deepEqual(await cache({ action: 'clear' }), { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' }); assert.ok(existsSync(join(features, 'abc')));
+  await closeAll(); await failure;
+  assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 3072, files: 2 }); assert.equal(existsSync(cacheRoot), false);
+  assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0 });
+  assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 0, files: 0 }, '没有缓存时清理也成功');
+  assert.deepEqual(await cache({ action: 'drop' }), { ok: false, message: '不支持的缓存操作' });
+  // preload 桥与主进程的契约：通道名一致，并以 { action } 发送（handler 按对象解构，直接发字符串会拿到 undefined）。
+  const preload = await readFile(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
+  assert.match(preload, /ipcRenderer\.invoke\('rpen-noteforge-cache', \{ action \}\)/); assert.ok(handlers.has('rpen-noteforge-cache'));
 });

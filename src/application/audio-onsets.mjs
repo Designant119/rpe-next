@@ -4,10 +4,8 @@ import { checkAgentSignal } from '../core/agent-commands.mjs';
 import { LocalOnsetDetector } from '../platform/audio-onsets.mjs';
 import { LocalAudioMapper } from '../platform/audio-mapper.mjs';
 import { LocalNoteforge } from '../platform/noteforge.mjs';
-import { LocalLayout } from '../platform/layout.mjs';
 import { MAPPER_DEFAULTS, selectMapperPeaks, validateMapperSettings } from '../core/audio-mapper.mjs';
-import { NOTEFORGE_DEFAULTS, selectNoteforgePeaks, validateNoteforgeSettings, noteforgeBeatToSeconds } from '../core/noteforge.mjs';
-import { LAYOUT_DEFAULTS, layoutPositions, layoutRequest, placeLayoutNotes, validateLayoutSettings } from '../core/layout.mjs';
+import { NOTEFORGE_DEFAULTS, selectNoteforgePeaks, validateNoteforgeSettings, noteforgeBeatToSeconds, noteforgePlacementXs, placeNoteforgeNotes } from '../core/noteforge.mjs';
 import { agentTapNotes } from '../core/agent-chart.mjs';
 import { TempoMap } from '../core/tempo.mjs';
 import { t } from '../i18n.mjs';
@@ -18,16 +16,17 @@ const isDraftNote = note => Number(note.isFake) === 1 && draftColor(note);
 const takeDraftNote = (note, wanted) => { if (!isDraftNote(note)) return false; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) return false; wanted.splice(index, 1); return true; };
 
 export class AudioOnsets extends EventTarget {
-  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), layout = new LocalLayout(), getTiming, getSession } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.layout = layout; this.getTiming = getTiming; this.getSession = getSession; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, ...LAYOUT_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; }
+  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; }
   changed() { this.dispatchEvent(new Event('change')); }
   configure(options) {
-    const merged = { ...this.options, ...options }; const next = validateLayoutSettings(validateNoteforgeSettings(merged)); if (options.detector && options.detector !== this.options.detector && options.minConfidence === undefined) next.minConfidence = options.detector === 'ddc' ? .15 : .35;
+    const merged = { ...this.options, ...options }; const next = validateNoteforgeSettings(merged); if (options.detector && options.detector !== this.options.detector && options.minConfidence === undefined) next.minConfidence = options.detector === 'ddc' ? .15 : .35;
     if (options.detector && options.detector !== this.options.detector && options.minGap === undefined) next.minGap = ['mapper', 'noteforge'].includes(options.detector) ? .02 : .08;
     validateMapperSettings(next);
     if (!ONSET_DETECTORS.some(entry => entry.id === next.detector) || !Number.isFinite(next.minConfidence) || next.minConfidence < 0 || next.minConfidence > 1 || !Number.isFinite(next.minGap) || next.minGap < .02 || next.minGap > 2 || !['auto', 'cpu', 'cuda'].includes(next.device)) throw Error(t('audio-onsets.sc5e5034'));
     this.options = next; this.preview = null; this.changed();
   }
   clearPreview() { this.preview = null; this.changed(); }
+  placementXs(peaks) { return noteforgePlacementXs(peaks); }
   resetForChart() { this.cancel(); if (this.draft) this.discardDraft(); else { this.preview = null; this.changed(); } this.draft = null; this.preview = null; this.generation++; this.changed(); }
   cancel() { this.controller?.abort(); }
   async analyze(buffer, options, signal) {
@@ -74,15 +73,6 @@ export class AudioOnsets extends EventTarget {
       return { peaks, estimatedBpms: estimateOnsetBpms(raw.salience.subarray(first, last), raw.frameRate), sampleRate: buffer.sampleRate, startSeconds: settings.startSeconds, endSeconds: settings.endSeconds, detector: 'ddc', method: 'ddc-onset-cnn', focus: 'all', threshold: settings.minConfidence, minGap: settings.minGap, cacheHit, model: { version: raw.version, revision: raw.revision, frameRate: raw.frameRate, device: raw.device }, statistics: { frames: last - first, selected: peaks.length, channelMode: raw.channelMode }, caution: t('audio-onsets.s8504ccf') };
     } finally { signal?.removeEventListener('abort', cancel); this.busy = false; this.progress = null; this.controller = null; this.changed(); }
   }
-  // 让排键模型给候选分配 x：只送时机，位置由模型给。
-  async layoutPeaks(peaks, signal) {
-    const options = this.options; validateLayoutSettings(options);
-    const requests = layoutRequest(peaks), timing = this.getTiming?.(this.preview?.sourceOffset ?? 0) ?? [];
-    const bpm = timing.map(entry => ({ t: Number(entry.seconds.toFixed(4)), bpm: Number(entry.bpm) })).filter(entry => Number.isFinite(entry.t) && entry.bpm > 0);
-    this.progress = { message: t('audio-layout.s8c2d5a7') }; this.changed();
-    try { const result = await this.layout.analyze(requests, options, signal, bpm); return layoutPositions(result.x); }
-    finally { this.progress = null; this.changed(); }
-  }
   // 草稿只在生成它的那个谱面会话里有效，换谱后不能拿旧坐标去改新谱。
   draftState(session, lineIndex, added) { return { session, lineIndex, notes: added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) }; }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
@@ -96,9 +86,9 @@ export class AudioOnsets extends EventTarget {
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
     if (Array.isArray(xs) && xs.length) {
       const entries = peaks.map((peak, index) => ({ beat: tempo.beat(peak.seconds - offset, factor), x: xs[index] ?? positionX }));
-      const placed = placeLayoutNotes(chart, target, entries, draft);
+      const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
-      session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-layout.s9b4e7c2'), placed.chart);
+      session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
       if (draft) this.draft = this.draftState(session, target, placed.added);
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
@@ -113,7 +103,7 @@ export class AudioOnsets extends EventTarget {
         const x = count > 1 ? center + (slot - (count - 1) / 2) * spacing : positionX;
         return { beat: tempo.beat(peak.seconds - offset, factor), x: Math.max(-675, Math.min(675, x)) };
       });
-      const placed = placeLayoutNotes(chart, target, entries, draft);
+      const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
       if (draft) this.draft = this.draftState(session, target, placed.added);

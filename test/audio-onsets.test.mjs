@@ -7,6 +7,7 @@ import { AudioOnsetService, installAudioOnsets } from '../desktop/audio-onsets.m
 import { LocalOnsetDetector, onsetAudioWindow } from '../src/platform/audio-onsets.mjs';
 import { selectOnsetPeaks, estimateOnsetBpms } from '../src/core/audio-onsets.mjs';
 import { AudioOnsets } from '../src/application/audio-onsets.mjs';
+import { noteforgePlacementXs } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
@@ -53,6 +54,14 @@ test('学习型采音共用谱面延迟与线倍率，切换音源使审批失�
   assert.deepEqual(analyzed.peaks.map(peak => peak.seconds), [.5, 1, 1.5]); assert.deepEqual(analyzed.peaks.map(peak => peak.beat), [.25, .75, 1.25]);
   const result = await execute('audio_taps', { ...args, revision: adapter.revision() }); assert.equal(result.result.added, 3); assert.deepEqual(session.notes.map(note => beatValue(note.startTime)), [.25, .75, 1.25]); session.travel('undo'); assert.equal(session.notes.length, 0); session.travel('redo'); assert.equal(session.notes.length, 3); session.travel('undo');
   await assert.rejects(execute('audio_taps', { ...args, revision: adapter.revision() }, { permission: 'ask', approve: async () => { await sources.select(id); return true; } }), /状态已变化/); assert.equal(session.notes.length, 0);
+});
+
+test('placement3 的 X 原样取用，缺一个就报错而不是静默落到位置 X', () => {
+  assert.deepEqual(noteforgePlacementXs([{ x: 250 }, { x: 300 }]), [250, 300]);
+  assert.throws(() => noteforgePlacementXs([{ x: 250 }, { x: null }]), /placement3/);
+  const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: 0 }], { lineIndex: 0, xs: [250, 300], draft: true });
+  assert.deepEqual(onsets.draft.notes.map(note => note.positionX), [250, 300]);
 });
 
 test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {

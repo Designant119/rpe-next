@@ -1,6 +1,8 @@
 import { t } from '../i18n.mjs';
 import { mapperTiming } from './audio-mapper.mjs';
 import { TempoMap } from './tempo.mjs';
+import { assertChart, createNote } from './chart.mjs';
+import { beatValue } from './beat.mjs';
 
 // NoteForge r5 通过本机 HTTP 服务生成节奏草稿。这里是编辑器侧的配置、校验和选峰。
 export const NOTEFORGE_DEFAULTS = Object.freeze({
@@ -14,6 +16,7 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeRoot: '',
   noteforgePython: 'python',
   noteforgeDevice: 'auto',
+  layoutEnabled: false,
 });
 
 const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
@@ -38,6 +41,7 @@ export function validateNoteforgeSettings(settings) {
   if (typeof settings.noteforgePython !== 'string' || settings.noteforgePython.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
   if (!['auto', 'cpu', 'cuda'].includes(settings.noteforgeDevice)) throw Error(t('audio-noteforge.s7b2d5f8'));
   if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
+  if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-noteforge.s4b7c2d9'));
   return { ...settings, noteforgeUrl: url };
 }
 
@@ -77,4 +81,32 @@ export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap =
     selected.push(...group.slice(0, chordLimit));
   }
   return selected;
+}
+
+// placement3 已经给每个音符算好了 x；这里只取出来，数量或数值不对就直接报错，不静默落回位置 X。
+export function noteforgePlacementXs(peaks) {
+  if (!Array.isArray(peaks) || !peaks.length) throw Error(t('audio-noteforge.s7b3c9e2'));
+  const xs = peaks.map(peak => peak?.x == null || peak.x === '' ? NaN : Number(peak.x));
+  if (xs.some(value => !Number.isFinite(value))) throw Error(t('audio-noteforge.s7d4a2c9'));
+  return xs;
+}
+
+// 按 placement3 的每个 x 落 Tap，同一时刻不同 x 允许并存（等于排成双押）。
+export function placeNoteforgeNotes(chart, lineIndex, entries, draft = false) {
+  const next = structuredClone(chart), line = next.judgeLineList[lineIndex];
+  if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
+  const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${Number(note.positionX ?? 0).toFixed(3)}`));
+  const added = [];
+  for (const entry of entries) {
+    const beat = Number(entry.beat), x = Math.max(-675, Math.min(675, Number(entry.x) || 0));
+    if (!Number.isFinite(beat) || beat < 0) continue;
+    const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
+    if (existing.has(key)) continue;
+    existing.add(key);
+    const note = createNote(1, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
+  }
+  line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime));
+  line.numOfNotes = line.notes.length;
+  assertChart(next);
+  return { chart: next, count: added.length, added };
 }

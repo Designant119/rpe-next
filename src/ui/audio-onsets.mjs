@@ -2,6 +2,7 @@ import { ONSET_DETECTORS } from '../core/audio-onsets.mjs';
 import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
 import { noteforgeBeatToSeconds, noteforgeSecondsToBeat } from '../core/noteforge.mjs';
+import { beatValue, formatBeat, fromNumber, parseBeat } from '../core/beat.mjs';
 import { t } from '../i18n.mjs';
 
 const node = (tag, text = '', className = '') => { const element = document.createElement(tag); element.textContent = text; element.className = className; return element; };
@@ -110,7 +111,16 @@ export class AudioOnsetsPanel {
         unitSelect.value = rangeUnit; unitSelect.disabled = onsets.busy; unitSelect.onchange = () => this.changeRangeUnit(unitSelect.value); unitLabel.append(unitSelect); this.host.append(unitLabel);
         for (const [name, titleKey] of [['noteforgeStart', 'audio-noteforge.s4b8e1c6'], ['noteforgeEnd', 'audio-noteforge.s7a2d5f9']]) {
           const title = t(titleKey, { p0: unitText });
-          const label = node('label', title, 'field'), input = node('input'); input.type = 'number'; input.min = 0; input.max = 36000; input.step = .1; input.value = onsets.options[name]; input.setAttribute('aria-label', title); input.disabled = onsets.busy; input.onchange = () => { try { this.setting(name, Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
+          const label = node('label', title, 'field'), input = node('input');
+          input.setAttribute('aria-label', title); input.disabled = onsets.busy;
+          if (rangeUnit === 'beats') {
+            input.type = 'text'; input.spellcheck = false; input.placeholder = 'xx:y/z'; input.value = formatBeat(fromNumber(Number(onsets.options[name]) || 0));
+            input.onchange = () => { try { this.setting(name, Number(beatValue(parseBeat(input.value)).toFixed(9))); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
+          } else {
+            input.type = 'number'; input.min = 0; input.max = 36000; input.step = .1; input.value = onsets.options[name];
+            input.onchange = () => { try { this.setting(name, Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } };
+          }
+          label.append(input); this.host.append(label);
         }
         this.host.append(node('p', t('audio-noteforge.s9d2c6b1'), 'hint'));
       }

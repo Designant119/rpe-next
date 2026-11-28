@@ -56,9 +56,9 @@ test('学习型采音共用谱面延迟与线倍率，切换音源使审批失�
   await assert.rejects(execute('audio_taps', { ...args, revision: adapter.revision() }, { permission: 'ask', approve: async () => { await sources.select(id); return true; } }), /状态已变化/); assert.equal(session.notes.length, 0);
 });
 
-test('placement3 的 X 原样取用，缺一个就报错而不是静默落到位置 X', () => {
+test('排键模型的 X 原样取用，缺一个就报错而不是静默落到位置 X', () => {
   assert.deepEqual(noteforgePlacementXs([{ x: 250 }, { x: 300 }]), [250, 300]);
-  assert.throws(() => noteforgePlacementXs([{ x: 250 }, { x: null }]), /placement3/);
+  assert.throws(() => noteforgePlacementXs([{ x: 250 }, { x: null }]), /排键/);
   const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
   onsets.applyPeaks([{ seconds: 0 }, { seconds: 0 }], { lineIndex: 0, xs: [250, 300], draft: true });
   assert.deepEqual(onsets.draft.notes.map(note => note.positionX), [250, 300]);

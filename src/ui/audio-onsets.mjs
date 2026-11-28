@@ -12,10 +12,7 @@ export class AudioOnsetsPanel {
     try { const options = JSON.parse(localPreferences.getItem(preferenceKey) ?? '{}'); if (options.detector === 'mapper' && !onsets.mapper.bridge || options.detector === 'ddc' && !onsets.detector.bridge) options.detector = 'flux'; onsets.configure(options); } catch {}
     onsets.addEventListener('change', () => this.render()); onsets.addEventListener('progress', () => this.progress());
     const liveSession = onsets.getSession?.(); liveSession?.addEventListener?.('change', () => this.updateLineTarget());
-    this.lineTargetTimer = setInterval(() => {
-      if (!this.host.isConnected) { if (this.lineTargetMounted) clearInterval(this.lineTargetTimer); return; }
-      this.lineTargetMounted = true; this.updateLineTarget();
-    }, 300);
+    globalThis.addEventListener?.('rpen-session-change', () => this.updateLineTarget());
     for (const backend of [onsets.detector, onsets.mapper]) backend.bridge?.onProgress(value => { if (value.id === 'environment' && this.configuring) { this.statusText = value.message ?? t('audio-onsets.sd7b86bc'); this.progress(); } }); this.render();
     if (globalThis.rpenNoteforge?.locate && !onsets.options.noteforgeRoot) globalThis.rpenNoteforge.locate().then(result => { if (result?.root && !this.onsets.options.noteforgeRoot) { this.setting('noteforgeRoot', result.root); this.render(); } }).catch(() => {});
   }

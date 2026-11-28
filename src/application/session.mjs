@@ -106,7 +106,10 @@ export class EditorSession extends EventTarget {
   removeMinimumMultiLine() {
     if (this.multiLineIndices.length) this.removeMultiLine(Math.min(...this.multiLineIndices));
   }
-  notify() { this.largeDocument?.selectionChanged(); this.dispatchEvent(new Event('change')); }
+  notify() {
+    this.largeDocument?.selectionChanged(); this.dispatchEvent(new Event('change'));
+    if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(new CustomEvent('rpen-session-change', { detail: { lineIndex: this.lineIndex } }));
+  }
 
   selectionState() { return selectionState(this); }
 

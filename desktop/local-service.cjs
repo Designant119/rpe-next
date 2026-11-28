@@ -33,8 +33,15 @@ function send(url, { method, headers, body, timeoutMs }) {
   });
 }
 
+// path 以 / 开头时 new URL(path, base) 会丢掉 base 的路径前缀（http://host/nf 变成 http://host/v1/audio），
+// 桌面端 404 而网页端的 fetch(`${base}${path}`) 正常。这里改成接在前缀后面，两边拼出的地址一致。
+function serviceUrl(base, path) {
+  const root = new URL(base.endsWith('/') ? base : base + '/');
+  return new URL(path.startsWith('/') ? root.origin + root.pathname.slice(0, -1) + path : path, root);
+}
+
 async function handle({ base, path, method = 'GET', headers = {}, body = null, timeoutMs = 600000 } = {}) {
-  const url = new URL(path, base.endsWith('/') ? base : base + '/');
+  const url = serviceUrl(base, path);
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('只允许 http/https');
   if (!ALLOWED.has(method)) throw Error('不支持的方法');
   let payload = null, extra = {};

@@ -81,8 +81,8 @@ export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap =
     if (!Number.isFinite(note?.time_ms) || note.time_ms < 0 || !noteTypes.has(note.type)) throw Error(t('audio-noteforge.s8f4d1a7'));
     const seconds = note.time_ms / 1000;
     if (seconds < startSeconds - 1e-7 || seconds >= endSeconds - 1e-7) continue;
-    const endSeconds = Number(note.end_ms) / 1000;
-    const key = Math.round(seconds * 1000000), peak = { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null, ...(Number.isFinite(endSeconds) && endSeconds > seconds + 1e-6 ? { endSeconds: Number(endSeconds.toFixed(6)) } : {}) };
+    const end = Number(note.end_ms) / 1000;
+    const key = Math.round(seconds * 1000000), peak = { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null, ...(Number.isFinite(end) && end > seconds + 1e-6 ? { endSeconds: Number(end.toFixed(6)) } : {}) };
     const group = grouped.get(key); if (group) group.push(peak); else grouped.set(key, [peak]);
   }
   const selected = [];

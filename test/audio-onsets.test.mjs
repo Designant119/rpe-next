@@ -11,7 +11,7 @@ import { AudioOnsets } from '../src/application/audio-onsets.mjs';
 import { ManualSaveQueue } from '../src/application/manual-save.mjs';
 import { ProjectEditClock } from '../src/platform/project-edit-clock.mjs';
 import { t } from '../src/i18n.mjs';
-import { noteforgePlacementXs, placeNoteforgeNotes } from '../src/core/noteforge.mjs';
+import { noteforgePlacementXs, placeNoteforgeNotes, selectNoteforgePeaks } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
@@ -88,6 +88,14 @@ test('排键模型的 X 原样取用，缺一个就报错而不是静默落到�
   const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
   onsets.applyPeaks([{ seconds: 0 }, { seconds: 0 }], { lineIndex: 0, xs: [250, 300], draft: true });
   assert.deepEqual(onsets.draft.notes.map(note => note.positionX), [250, 300]);
+});
+
+test('NoteForge 选峰非空 notes 正常返回，Hold 带上 endSeconds，范围外音符按 endSeconds 过滤', () => {
+  const notes = [{ time_ms: 1500, type: 'tap', x: 100 }, { time_ms: 2000, type: 'hold', end_ms: 3200, x: 200 }, { time_ms: 9000, type: 'tap', x: 300 }];
+  const peaks = selectNoteforgePeaks(notes, { startSeconds: 0, endSeconds: 5 });
+  assert.deepEqual(peaks.map(peak => peak.seconds), [1.5, 2]);
+  assert.equal(peaks[0].type, 'tap'); assert.equal('endSeconds' in peaks[0], false);
+  assert.equal(peaks[1].type, 'hold'); assert.equal(peaks[1].endSeconds, 3.2);
 });
 
 test('NoteForge 采音按开关吸附到当前编辑区网格，关闭后保留原始时刻', () => {

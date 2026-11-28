@@ -104,7 +104,7 @@ export class AudioOnsets extends EventTarget {
   keepDraft() {
     const draft = this.draft, session = this.getSession?.(); if (!draft) throw Error(t('audio-noteforge.s6c2b8e1')); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const chart = structuredClone(session.chart), line = chart.judgeLineList?.[draft.lineIndex], wanted = draft.notes.slice(); let kept = 0;
-    if (line?.notes) for (const note of line.notes) { if (Number(note.isFake) !== 1) continue; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) continue; wanted.splice(index, 1); note.isFake = 0; note.alpha = 255; kept++; }
+    if (line?.notes) for (const note of line.notes) { if (Number(note.isFake) !== 1) continue; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) continue; wanted.splice(index, 1); note.isFake = 0; note.alpha = 255; if (Array.isArray(note.color) && note.color[0] === 255 && note.color[1] === 170 && note.color[2] === 70) delete note.color; kept++; }
     if (kept) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s4b7d1a9'), chart); }
     this.draft = null; this.preview = null; this.changed(); return kept;
   }

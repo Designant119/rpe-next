@@ -50,7 +50,7 @@ export function placeLayoutNotes(chart, lineIndex, entries, draft = false) {
     const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    const note = createNote(1, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; } added.push(note);
+    const note = createNote(1, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
   }
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime));
   line.numOfNotes = line.notes.length;

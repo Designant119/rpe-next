@@ -4279,7 +4279,7 @@ export default {
     'audio-noteforge.s9a1d4e6': "The current judgment line does not exist",
     'audio-noteforge.s7b3c9e2': "No candidate can become a note",
     'audio-noteforge.s4d8a1c5': "NoteForge onsets",
-    'audio-noteforge.s8f2b6d3': "NoteForge runs the model on your range; end 0 means the whole song. First run is slower, later runs hit the cache. Draft notes appear translucent in the chart and become real notes only after Keep.",
+    'audio-noteforge.s8f2b6d3': "NoteForge runs the model on your range; end 0 means the whole song. First run is slower, later runs hit the cache. Draft notes appear translucent orange in the chart and become real notes only after Keep.",
     'audio-noteforge.s7c1e9a4': "Preview",
     'audio-noteforge.s4d8b2f6': "Generated {p0} draft notes; keep or discard",
     'audio-noteforge.s9b3d1c7': "Keep on this line",

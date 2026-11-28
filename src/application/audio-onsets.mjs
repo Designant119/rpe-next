@@ -20,7 +20,7 @@ export class AudioOnsets extends EventTarget {
     if (options.detector && options.detector !== this.options.detector && options.minGap === undefined) next.minGap = ['mapper', 'noteforge'].includes(options.detector) ? .02 : .08;
     validateMapperSettings(next);
     if (!ONSET_DETECTORS.some(entry => entry.id === next.detector) || !Number.isFinite(next.minConfidence) || next.minConfidence < 0 || next.minConfidence > 1 || !Number.isFinite(next.minGap) || next.minGap < .02 || next.minGap > 2 || !['auto', 'cpu', 'cuda'].includes(next.device)) throw Error(t('audio-onsets.sc5e5034'));
-    this.options = next; this.changed();
+    this.options = next; this.preview = null; this.changed();
   }
   clearPreview() { this.preview = null; this.changed(); }
   cancel() { this.controller?.abort(); }

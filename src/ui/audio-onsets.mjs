@@ -58,7 +58,7 @@ export class AudioOnsetsPanel {
       localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); this.render();
     } catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); this.render(); }
   }
-  async analyze() {
+  async analyze({ apply = true } = {}) {
     if (this.onsets.busy) { this.onsets.cancel(); return; }
     const entry = await this.sources.resolveForAnalysis(), revision = this.sources.revision, offset = 0, selection = this.sources.selectedIds.join('\0');
     const current = Number(this.sources.getAudio().time) || 0, end = Math.min(offset + entry.buffer.duration, current + 10);
@@ -73,9 +73,11 @@ export class AudioOnsetsPanel {
       if (revision !== this.sources.revision || !this.sources.isCurrent(entry)) throw Error(t('audio-onsets.s5655475'));
       this.onsets.preview = { ...result, buffer: entry.buffer, source: entry.id, selection, sourceRevision: revision, offsetSeconds: 0 }; this.onsets.changed();
       if (options.detector === 'noteforge') {
-        const xs = options.layoutEnabled ? await this.onsets.layoutPeaks(result.peaks) : null;
-        const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex });
-        this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
+        if (apply) {
+          const xs = options.layoutEnabled ? await this.onsets.layoutPeaks(result.peaks) : null;
+          const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex });
+          this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
+        } else this.statusText = t('audio-noteforge.s4d8b2f6', { p0: result.peaks.length });
       }
       else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
     } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }
@@ -163,13 +165,22 @@ export class AudioOnsetsPanel {
     }
     this.lineTarget = node('p', '', 'hint audio-onsets-target'); this.host.append(this.lineTarget); this.updateLineTarget();
     const insertRow = node('div', '', 'audio-source-actions'), positionLabel = node('label', t('audio-noteforge.s7d2c5b8'), 'field'), position = node('input'); position.type = 'number'; position.step = 10; position.value = this.positionX; position.setAttribute('aria-label', t('audio-noteforge.s7d2c5b8')); position.disabled = onsets.busy; position.onchange = () => { this.positionX = Number(position.value) || 0; };
-    const insert = this.button(t('audio-noteforge.s6e8b2d4'), async () => {
-      if (onsets.options.detector === 'noteforge') { await this.analyze(); return; }
+    const insert = this.button(isNoteforge ? t('audio-noteforge.s7c1e9a4') : t('audio-noteforge.s6e8b2d4'), async () => {
+      if (isNoteforge) { await this.analyze({ apply: false }); return; }
       if (!onsets.preview) throw Error(t('audio-noteforge.s3d1a7e5'));
       const xs = onsets.options.layoutEnabled ? await onsets.layoutPeaks(onsets.preview.peaks) : null; const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
       this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped });
     });
     insert.disabled = onsets.busy || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position); insertRow.append(insert, positionLabel); this.host.append(insertRow);
+    if (isNoteforge && onsets.preview) {
+      const actions = node('div', '', 'audio-source-actions');
+      const keep = this.button(t('audio-noteforge.s9b3d1c7'), async () => {
+        const xs = onsets.options.layoutEnabled ? await onsets.layoutPeaks(onsets.preview.peaks) : null, result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
+        this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped }); onsets.clearPreview();
+      });
+      const discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { onsets.clearPreview(); this.statusText = t('audio-noteforge.s8c4e1b9'); });
+      keep.disabled = onsets.busy; discard.disabled = onsets.busy; actions.append(keep, discard); this.host.append(actions);
+    }
     this.message = node('p', '', 'hint audio-onsets-status'); this.message.setAttribute('role', 'status'); this.host.append(this.message); this.progress();
   }
   updateLineTarget() {

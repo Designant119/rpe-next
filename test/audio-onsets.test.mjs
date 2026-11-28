@@ -55,6 +55,17 @@ test('学习型采音共用谱面延迟与线倍率，切换音源使审批失�
   await assert.rejects(execute('audio_taps', { ...args, revision: adapter.revision() }, { permission: 'ask', approve: async () => { await sources.select(id); return true; } }), /状态已变化/); assert.equal(session.notes.length, 0);
 });
 
+test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {
+  let current = new EditorSession(); const onsets = new AudioOnsets({ getSession: () => current });
+  const placed = onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, draft: true });
+  assert.equal(placed.added, 1); assert.equal(current.chart.judgeLineList[0].notes[0].isFake, 1);
+  const clean = onsets.chartWithoutDraft(current.chart);
+  assert.equal(clean.judgeLineList[0].notes.length, 0); assert.equal(current.chart.judgeLineList[0].notes.length, 1);
+  current = new EditorSession();
+  assert.throws(() => onsets.keepDraft(), /谱面已切换/);
+  assert.equal(onsets.draft, null); assert.equal(current.chart.judgeLineList[0].notes.length, 0);
+});
+
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {
   const root = await mkdtemp(join(tmpdir(), 'rpen-onset-')); context.after(() => rm(root, { recursive: true, force: true }));
   const service = new AudioOnsetService(root, { python: process.execPath, script: 'fixture' }); let runs = 0;

@@ -4283,6 +4283,7 @@ export default {
     'audio-noteforge.s4b7d1a9': "保留 NoteForge 草稿",
     'audio-noteforge.s2e8c4b6': "弃用 NoteForge 草稿",
     'audio-noteforge.s6c2b8e1': "当前没有可保留的草稿",
+    'audio-noteforge.s4c7a2e1': "谱面已切换，本次草稿已作废",
     'audio-noteforge.s7e3d9b1': "已保留 {p0} 个音符",
     'audio-noteforge.s6e8b2d4': "生成 Tap 到当前线",
     'audio-noteforge.s3d1a7e5': "先预览一批候选再生音符",

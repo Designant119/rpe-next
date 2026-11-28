@@ -4289,6 +4289,7 @@ export default {
     'audio-noteforge.s4b7d1a9': "Keep NoteForge draft",
     'audio-noteforge.s2e8c4b6': "Discard NoteForge draft",
     'audio-noteforge.s6c2b8e1': "No draft to keep",
+    'audio-noteforge.s4c7a2e1': "The chart changed and this draft was discarded",
     'audio-noteforge.s7e3d9b1': "Kept {p0} notes",
     'audio-noteforge.s6e8b2d4': "Insert Taps on this line",
     'audio-noteforge.s3d1a7e5': "Preview candidates before inserting notes",

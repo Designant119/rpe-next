@@ -720,7 +720,7 @@ window.addEventListener('keydown', event => {
 timeline.onDragScroll = seconds => playback.seek(audio.time + seconds);
 const autoSave = new AutoSaveClock(async () => {
   if (session.largeDocument) { await session.largeDocument.flush(); return; }
-  const current = session; const document = current.chart; checkpointEditTime(); const snapshot = projectEditClock.snapshot(document); delete snapshot.chartTime;
+  const current = session; const document = current.chart; checkpointEditTime(); const snapshot = projectEditClock.snapshot(audioOnsets.chartWithoutDraft(document)); delete snapshot.chartTime;
   const media = [...assets], folders = [...assetFolders];
   await saveSnapshot(libraryProject?.id ?? recoveryId, chartName, snapshot, media, editorPreferences.autoSaveLimit ?? preferences.settings.autoSaveLimit, { lineIndex: current.lineIndex, vcsId: versionRepoId, multiLine: multiLineState(current) });
   if (current === session) { lastDraftDocument = document; lastDraftAssets = media; lastDraftFolders = folders; status(t('app.s43755f3')); notify(t('app.s0d49e0d'), 'success'); }
@@ -1306,6 +1306,7 @@ function renderSession() {
 session.addEventListener('change', renderSession);
 
 function replaceChart(chart, name, nextAssets = new Map(), nextFolders = [], options = {}) {
+  audioOnsets.resetForChart();
   checkpointEditTime();
   guideTool.clear();
   guideTool.clearClipboard();
@@ -1518,6 +1519,8 @@ function save() {
   noiseEditor.flush();
   checkpointEditTime();
   if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
+  const discardedDrafts = audioOnsets.draft ? audioOnsets.discardDraft() : 0;
+  if (discardedDrafts) notify(t('audio-noteforge.s8c4e1b9', { p0: discardedDrafts }), 'warning');
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');

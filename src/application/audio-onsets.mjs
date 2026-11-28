@@ -6,7 +6,7 @@ import { LocalAudioMapper } from '../platform/audio-mapper.mjs';
 import { LocalNoteforge } from '../platform/noteforge.mjs';
 import { LocalLayout } from '../platform/layout.mjs';
 import { MAPPER_DEFAULTS, selectMapperPeaks, validateMapperSettings } from '../core/audio-mapper.mjs';
-import { NOTEFORGE_DEFAULTS, selectNoteforgePeaks, validateNoteforgeSettings } from '../core/noteforge.mjs';
+import { NOTEFORGE_DEFAULTS, selectNoteforgePeaks, validateNoteforgeSettings, noteforgeBeatToSeconds } from '../core/noteforge.mjs';
 import { LAYOUT_DEFAULTS, layoutPositions, layoutRequest, placeLayoutNotes, validateLayoutSettings } from '../core/layout.mjs';
 import { agentTapNotes } from '../core/agent-chart.mjs';
 import { TempoMap } from '../core/tempo.mjs';
@@ -39,7 +39,14 @@ export class AudioOnsets extends EventTarget {
       // 默认整曲；面板给了有效区间就只跑这一段，省时间。
       const from = Math.max(0, Number(settings.noteforgeStart) || 0), to = Math.max(0, Number(settings.noteforgeEnd) || 0);
       settings.startSeconds = 0; settings.endSeconds = Number(buffer.duration) || 0;
-      if (to > from) { settings.startSeconds = Math.min(from, settings.endSeconds - .5); settings.endSeconds = Math.min(to, settings.endSeconds); }
+      if (to > from) {
+        let fromSeconds = from, toSeconds = to;
+        if (settings.noteforgeRangeUnit === 'beats') {
+          const chart = this.getSession?.()?.chart; if (!chart?.BPMList?.length) throw Error(t('audio-noteforge.s3b8e1c7'));
+          fromSeconds = noteforgeBeatToSeconds(chart, from); toSeconds = noteforgeBeatToSeconds(chart, to);
+        }
+        settings.startSeconds = Math.max(0, Math.min(fromSeconds, settings.endSeconds - .5)); settings.endSeconds = Math.min(toSeconds, settings.endSeconds);
+      }
     }
     this.controller = new AbortController(); const controller = this.controller, cancel = () => controller.abort(); signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
     this.busy = true; this.progress = { message: t('audio-onsets.s8180288') }; this.changed();

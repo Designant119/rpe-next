@@ -1,6 +1,7 @@
 import { ONSET_DETECTORS } from '../core/audio-onsets.mjs';
 import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
+import { noteforgeBeatToSeconds, noteforgeSecondsToBeat } from '../core/noteforge.mjs';
 import { t } from '../i18n.mjs';
 
 const node = (tag, text = '', className = '') => { const element = document.createElement(tag); element.textContent = text; element.className = className; return element; };
@@ -36,6 +37,25 @@ export class AudioOnsetsPanel {
     finally { this.configuring = false; this.render(); }
   }
   setting(name, value) { this.onsets.configure({ [name]: value }); localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); }
+  changeRangeUnit(unit) {
+    const previous = this.onsets.options.noteforgeRangeUnit === 'beats' ? 'beats' : 'seconds';
+    if (unit === previous) return;
+    let start = Math.max(0, Number(this.onsets.options.noteforgeStart) || 0), end = Math.max(0, Number(this.onsets.options.noteforgeEnd) || 0);
+    try {
+      if (unit === 'beats') {
+        const chart = this.onsets.getSession?.()?.chart; if (!chart?.BPMList?.length) throw Error(t('audio-noteforge.s3b8e1c7'));
+        if (start) start = noteforgeSecondsToBeat(chart, start);
+        if (end) end = noteforgeSecondsToBeat(chart, end);
+      } else {
+        const chart = this.onsets.getSession?.()?.chart; if (!chart?.BPMList?.length) throw Error(t('audio-noteforge.s3b8e1c7'));
+        if (start) start = noteforgeBeatToSeconds(chart, start);
+        if (end) end = noteforgeBeatToSeconds(chart, end);
+      }
+      const round = value => Number(value.toFixed(3));
+      this.onsets.configure({ noteforgeRangeUnit: unit, noteforgeStart: round(start), noteforgeEnd: round(end) });
+      localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); this.render();
+    } catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); this.render(); }
+  }
   async analyze() {
     if (this.onsets.busy) { this.onsets.cancel(); return; }
     const entry = await this.sources.resolveForAnalysis(), revision = this.sources.revision, offset = 0, selection = this.sources.selectedIds.join('\0');
@@ -84,7 +104,12 @@ export class AudioOnsetsPanel {
         const label = node('label', title, 'field'), input = node('input'); input.type = type; input.value = onsets.options[name] ?? ''; input.setAttribute('aria-label', title); input.disabled = onsets.busy || this.configuring; input.onchange = () => { try { this.setting(name, input.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
       {
-        for (const [name, title] of [['noteforgeStart', t('audio-noteforge.s4b8e1c6')], ['noteforgeEnd', t('audio-noteforge.s7a2d5f9')]]) {
+        const rangeUnit = onsets.options.noteforgeRangeUnit === 'beats' ? 'beats' : 'seconds', unitText = t(rangeUnit === 'beats' ? 'audio-noteforge.s7f3b6c2' : 'audio-noteforge.s5a2d8f1');
+        const unitLabel = node('label', t('audio-noteforge.s1c4e7b9'), 'field'), unitSelect = node('select');
+        unitSelect.setAttribute('aria-label', t('audio-noteforge.s1c4e7b9')); unitSelect.replaceChildren(...[['seconds', t('audio-noteforge.s5a2d8f1')], ['beats', t('audio-noteforge.s7f3b6c2')]].map(([value, text]) => new Option(text, value)));
+        unitSelect.value = rangeUnit; unitSelect.disabled = onsets.busy; unitSelect.onchange = () => this.changeRangeUnit(unitSelect.value); unitLabel.append(unitSelect); this.host.append(unitLabel);
+        for (const [name, titleKey] of [['noteforgeStart', 'audio-noteforge.s4b8e1c6'], ['noteforgeEnd', 'audio-noteforge.s7a2d5f9']]) {
+          const title = t(titleKey, { p0: unitText });
           const label = node('label', title, 'field'), input = node('input'); input.type = 'number'; input.min = 0; input.max = 36000; input.step = .1; input.value = onsets.options[name]; input.setAttribute('aria-label', title); input.disabled = onsets.busy; input.onchange = () => { try { this.setting(name, Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
         }
         this.host.append(node('p', t('audio-noteforge.s9d2c6b1'), 'hint'));

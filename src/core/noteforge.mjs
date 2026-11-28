@@ -1,5 +1,6 @@
 import { t } from '../i18n.mjs';
 import { mapperTiming } from './audio-mapper.mjs';
+import { TempoMap } from './tempo.mjs';
 
 // NoteForge r5 通过本机 HTTP 服务生成节奏草稿。这里是编辑器侧的配置、校验和选峰。
 export const NOTEFORGE_DEFAULTS = Object.freeze({
@@ -9,6 +10,7 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeMaxChord: 2,
   noteforgeStart: 0,
   noteforgeEnd: 0,
+  noteforgeRangeUnit: 'seconds',
   noteforgeRoot: '',
   noteforgePython: 'python',
   noteforgeDevice: 'auto',
@@ -30,12 +32,26 @@ export function validateNoteforgeSettings(settings) {
   if (!Number.isFinite(settings.noteforgeLevel) || settings.noteforgeLevel < .1 || settings.noteforgeLevel > 60) throw Error(t('audio-noteforge.s7c2f9e1'));
   if (!Number.isSafeInteger(settings.noteforgeSamples) || settings.noteforgeSamples < 1 || settings.noteforgeSamples > 16) throw Error(t('audio-noteforge.s9d0b4a6'));
   for (const key of ['noteforgeStart', 'noteforgeEnd']) if (!Number.isFinite(settings[key]) || settings[key] < 0 || settings[key] > 36000) throw Error(t('audio-noteforge.s6c1e9a4'));
+  if (!['seconds', 'beats'].includes(settings.noteforgeRangeUnit)) throw Error(t('audio-noteforge.s3a7f2c8'));
   if (Number(settings.noteforgeEnd) > 0 && Number(settings.noteforgeEnd) <= Number(settings.noteforgeStart)) throw Error(t('audio-noteforge.s3f7b2d8'));
   if (typeof settings.noteforgeRoot !== 'string' || settings.noteforgeRoot.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
   if (typeof settings.noteforgePython !== 'string' || settings.noteforgePython.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
   if (!['auto', 'cpu', 'cuda'].includes(settings.noteforgeDevice)) throw Error(t('audio-noteforge.s7b2d5f8'));
   if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   return { ...settings, noteforgeUrl: url };
+}
+
+
+export function noteforgeBeatToSeconds(chart, beat) {
+  const tempo = new TempoMap(chart?.BPMList);
+  const offset = Number(chart?.META?.offset ?? 0) / 1000;
+  return tempo.seconds(Number(beat)) + offset;
+}
+
+export function noteforgeSecondsToBeat(chart, seconds) {
+  const tempo = new TempoMap(chart?.BPMList);
+  const offset = Number(chart?.META?.offset ?? 0) / 1000;
+  return tempo.beat(Number(seconds) - offset);
 }
 
 // 谱面 BPM 交给模型当节奏提示，单位与接口的 Segment 一致（起始毫秒 + BPM）。

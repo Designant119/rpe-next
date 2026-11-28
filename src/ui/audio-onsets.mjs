@@ -1,7 +1,7 @@
 import { ONSET_DETECTORS } from '../core/audio-onsets.mjs';
 import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
-import { noteforgeBeatToSeconds, noteforgeSecondsToBeat, noteforgeTapShare } from '../core/noteforge.mjs';
+import { noteforgeBeatToSeconds, noteforgeSecondsToBeat } from '../core/noteforge.mjs';
 import { beatValue, formatBeat, fromNumber, parseBeat } from '../core/beat.mjs';
 import { evaluateNumericExpression } from '../core/numeric-expression.mjs';
 import { t } from '../i18n.mjs';
@@ -135,14 +135,13 @@ export class AudioOnsetsPanel {
       const chordLabel = node('label', t('audio-noteforge.s6e9d1b7'), 'field'), chord = node('input'); chord.type = 'number'; chord.min = 1; chord.max = 8; chord.step = 1; chord.value = onsets.options.noteforgeMaxChord; chord.setAttribute('aria-label', t('audio-noteforge.s6e9d1b7')); chord.disabled = onsets.busy || this.pending; chord.onchange = () => { try { this.setting('noteforgeMaxChord', Number(chord.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; chordLabel.append(chord); this.host.append(chordLabel, node('p', t('audio-noteforge.s7d3e9a1'), 'hint'));
       const samplesLabel = node('label', t('audio-noteforge.s2a6e4c9'), 'field audio-noteforge-samples'), samples = node('input'); samples.type = 'number'; samples.min = 1; samples.max = 16; samples.step = 1; samples.value = onsets.options.noteforgeSamples; samples.setAttribute('aria-label', t('audio-noteforge.s2a6e4c9')); samples.disabled = onsets.busy || this.pending; samples.onchange = () => { try { this.setting('noteforgeSamples', Number(samples.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; samplesLabel.append(samples); this.host.append(samplesLabel);
       const snapLabel = node('label', t('audio-noteforge.s3c8f1a7'), 'field'), snapBox = node('input'); snapBox.type = 'checkbox'; snapBox.checked = Boolean(onsets.options.noteforgeSnap); snapBox.disabled = onsets.busy || this.pending || this.configuring; snapBox.setAttribute('aria-label', t('audio-noteforge.s3c8f1a7')); snapBox.onchange = () => { try { this.setting('noteforgeSnap', snapBox.checked); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; snapLabel.append(snapBox); this.host.append(snapLabel, node('p', t('audio-noteforge.s7b4e2d9'), 'hint'));
-      {
-        const label = node('label', t('audio-noteforge.s3b7e1d9'), 'field'), input = node('input'), share = noteforgeTapShare(onsets.options);
-        input.type = 'number'; input.min = 0; input.max = 100; input.step = .1; input.readOnly = true; input.placeholder = t('audio-noteforge.s1d7b5c8'); input.value = share == null ? '' : Math.round(share * 1000) / 10; input.setAttribute('aria-label', t('audio-noteforge.s3b7e1d9')); input.disabled = onsets.busy || this.pending; label.append(input); this.host.append(label);
-      }
-      for (const [name, titleKey] of [['noteforgeHoldRatio', 'audio-noteforge.s9c4a2f7'], ['noteforgeFlickRatio', 'audio-noteforge.s4c8a1d7'], ['noteforgeDragRatio', 'audio-noteforge.s8e2f7b3']]) {
+      for (const [name, titleKey] of [['noteforgeTapRatio', 'audio-noteforge.s3b7e1d9'], ['noteforgeHoldRatio', 'audio-noteforge.s9c4a2f7'], ['noteforgeFlickRatio', 'audio-noteforge.s4c8a1d7'], ['noteforgeDragRatio', 'audio-noteforge.s8e2f7b3']]) {
         const label = node('label', t(titleKey), 'field'), input = node('input'); input.type = 'number'; input.min = 0; input.max = 100; input.step = .1; input.placeholder = t('audio-noteforge.s1d7b5c8'); input.value = onsets.options[name] == null ? '' : Math.round(Number(onsets.options[name]) * 1000) / 10; input.setAttribute('aria-label', t(titleKey)); input.disabled = onsets.busy || this.pending; input.onchange = () => { try { const raw = input.value.trim(); this.setting(name, raw ? Number(raw) / 100 : null); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
-      this.host.append(node('p', t('audio-noteforge.s6a9c2e4'), 'hint'));
+      const ratioValues = ['noteforgeTapRatio', 'noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio'].map(name => onsets.options[name] == null ? null : Number(onsets.options[name])).filter(value => value != null);
+      const ratioTotal = ratioValues.reduce((sum, value) => sum + value, 0);
+      const totalText = !ratioValues.length ? t('audio-noteforge.s2c8e4a7') : ratioTotal >= 1 - 1e-9 ? t('audio-noteforge.s4d9a1c7') : ratioTotal > 1 ? t('audio-noteforge.s8a3d5c1') : t('audio-noteforge.s7f2c4b9', { p0: Math.round(ratioTotal * 1000) / 10, p1: Math.round((1 - ratioTotal) * 1000) / 10 });
+      this.host.append(node('p', t('audio-noteforge.s6a9c2e4'), 'hint'), node('p', totalText, 'hint'));
       const layoutLabel = node('label', t('audio-noteforge.s4a7c1e9'), 'field'), layoutBox = node('input'); layoutBox.type = 'checkbox'; layoutBox.checked = Boolean(onsets.options.layoutEnabled); layoutBox.disabled = onsets.busy || this.pending || this.configuring; layoutBox.setAttribute('aria-label', t('audio-noteforge.s4a7c1e9')); layoutBox.onchange = () => { try { this.setting('layoutEnabled', layoutBox.checked); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; layoutLabel.append(layoutBox); this.host.append(layoutLabel);
       if (onsets.options.layoutEnabled) this.host.append(node('p', t('audio-noteforge.s7d1e4b9'), 'hint'));
     }

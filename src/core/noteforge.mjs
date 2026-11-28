@@ -18,6 +18,7 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeDevice: 'auto',
   layoutEnabled: false,
   noteforgeSnap: true,
+  noteforgeTapRatio: null,
   noteforgeHoldRatio: null,
   noteforgeFlickRatio: null,
   noteforgeDragRatio: null,
@@ -47,19 +48,10 @@ export function validateNoteforgeSettings(settings) {
   if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-noteforge.s4b7c2d9'));
   if (typeof settings.noteforgeSnap !== 'boolean') throw Error(t('audio-noteforge.s9e2b5d8'));
-  for (const key of ['noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio']) if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0 || Number(settings[key]) > 1)) throw Error(t('audio-noteforge.s2f7c4a9'));
-  const nonTap = ['noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio'].reduce((sum, key) => sum + (settings[key] == null ? 0 : Number(settings[key])), 0);
-  if (nonTap > 1 + 1e-9) throw Error(t('audio-noteforge.s8a3d5c1'));
+  for (const key of ['noteforgeTapRatio', 'noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio']) if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0 || Number(settings[key]) > 1)) throw Error(t('audio-noteforge.s2f7c4a9'));
+  const ratioTotal = ['noteforgeTapRatio', 'noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio'].reduce((sum, key) => sum + (settings[key] == null ? 0 : Number(settings[key])), 0);
+  if (ratioTotal > 1 + 1e-9) throw Error(t('audio-noteforge.s8a3d5c1'));
   return { ...settings, noteforgeUrl: url };
-}
-
-
-// NoteForge 没有 tap 的独立字段：Tap 是扣掉 Hold、Flick、Drag 后剩下的部分。
-// 三项都填了才算得出固定值；有一项留空时 Tap 仍然自动。
-export function noteforgeTapShare(options) {
-  const values = ['noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio'].map(key => options?.[key] == null ? null : Number(options[key]));
-  if (values.some(value => !Number.isFinite(value))) return null;
-  return Math.max(0, 1 - values.reduce((sum, value) => sum + value, 0));
 }
 
 

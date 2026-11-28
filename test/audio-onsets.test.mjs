@@ -7,7 +7,7 @@ import { AudioOnsetService, installAudioOnsets } from '../desktop/audio-onsets.m
 import { LocalOnsetDetector, onsetAudioWindow } from '../src/platform/audio-onsets.mjs';
 import { selectOnsetPeaks, estimateOnsetBpms } from '../src/core/audio-onsets.mjs';
 import { AudioOnsets } from '../src/application/audio-onsets.mjs';
-import { noteforgePlacementXs, noteforgeTapShare } from '../src/core/noteforge.mjs';
+import { noteforgePlacementXs } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
@@ -88,9 +88,8 @@ test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Ta
   assert.equal(chord.options.noteforgeFlickRatio, .3);
   assert.throws(() => chord.configure({ noteforgeDragRatio: 7 }), /占比/);
   assert.throws(() => chord.configure({ noteforgeFlickRatio: 1, noteforgeDragRatio: 1 }), /不能超过/);
-  assert.equal(noteforgeTapShare({ noteforgeHoldRatio: .2, noteforgeFlickRatio: .1, noteforgeDragRatio: .2 }), .5);
-  assert.equal(noteforgeTapShare({ noteforgeHoldRatio: .2, noteforgeFlickRatio: null, noteforgeDragRatio: .2 }), null);
   assert.throws(() => chord.configure({ noteforgeHoldRatio: .5, noteforgeFlickRatio: .5, noteforgeDragRatio: .5 }), /不能超过/);
+  assert.throws(() => chord.configure({ noteforgeTapRatio: .5, noteforgeHoldRatio: .3, noteforgeFlickRatio: .3, noteforgeDragRatio: .3 }), /不能超过/);
 });
 
 test('NoteForge 返回的 Tap 和 Hold 也会保留键型，Hold 用 end_ms 做尾拍', () => {

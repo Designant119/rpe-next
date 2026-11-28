@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AudioOnsetService, installAudioOnsets } from '../desktop/audio-onsets.mjs';
 import { LocalOnsetDetector, onsetAudioWindow } from '../src/platform/audio-onsets.mjs';
 import { selectOnsetPeaks, estimateOnsetBpms } from '../src/core/audio-onsets.mjs';
 import { AudioOnsets } from '../src/application/audio-onsets.mjs';
+import { ManualSaveQueue } from '../src/application/manual-save.mjs';
+import { ProjectEditClock } from '../src/platform/project-edit-clock.mjs';
+import { t } from '../src/i18n.mjs';
 import { noteforgePlacementXs } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
@@ -170,6 +174,37 @@ test('草稿随会话历史变化同步：撤销生成本身入口消失、重�
   session.notify(); assert.equal(onsets.draft?.notes.length, 2, '谱面对象没变的通知不改变草稿状态');
   onsets.resetForChart(); assert.equal(onsets.draft, null); assert.equal(draftNotes(session).length, 0);
   assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '换谱后不再按旧记录过滤');
+});
+
+// app.mjs 依赖 DOM，这里把 save() 的源码抽出来放进沙箱，配上真实的 EditorSession / AudioOnsets / ManualSaveQueue 驱动。
+test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正式再写入，只提交一次，不丢音符，保存后谱面不为脏', async () => {
+  const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('function save() {'), end = source.indexOf('\nfunction validateCommit', start);
+  assert.ok(start > 0 && end > start, '应能从 app.mjs 定位 save()');
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
+  const writes = [], notices = [], keepLabel = t('audio-noteforge.s4b7d1a9'), keeps = () => session.history.undoStack.filter(command => command.label === keepLabel).length;
+  const sandbox = {
+    session, audioOnsets: onsets, t, structuredClone, crypto: globalThis.crypto,
+    manualSaves: new ManualSaveQueue(async project => { writes.push(project); }, callback => callback()),
+    projectEditClock: new ProjectEditClock({ getItem: () => '0', setItem() {} }),
+    notify: (...args) => notices.push(args), status: () => {}, renderSession: () => {}, noiseEditor: { flush() {} }, checkpointEditTime: () => {},
+    agentPanel: null, persistenceRequested: true, requestPersistence: async () => {}, storagePanel: { refresh: async () => {} },
+    editorSkinSignal: () => {}, mods: undefined, reportError: () => {},
+    chartName: 'test', versionRepoId: 'repo', assets: new Map(), assetFolders: new Set(),
+    multiLineState: () => ({}), spatialLineState: () => ({}), multiLineStateStore: { rekey() {} }, spatialLineStateStore: { rekey() {} },
+    libraryProject: null, noteLibrarySave: () => {}, assetDirty: false,
+  };
+  const save = runInNewContext('(' + source.slice(start, end).trim() + ')', sandbox);
+  assert.equal(keeps(), 0);
+  await save();
+  assert.equal(writes.length, 1, '保存应完成一次写入');
+  const saved = writes[0].chart.judgeLineList[0];
+  assert.equal(saved.numOfNotes, 2, '草稿音符不能丢'); assert.equal(saved.notes.every(note => Number(note.isFake) !== 1 && note.alpha === 255 && note.color === undefined), true, '草稿应以正式音符写入');
+  assert.equal(keeps(), 1, '保留只提交一次'); assert.equal(onsets.draft, null); assert.equal(session.history.dirty, false, '保存后谱面不应仍为未保存');
+  assert.deepEqual(notices[0], [t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success']);
+  await save();
+  assert.equal(writes.length, 2); assert.equal(keeps(), 1, '再次保存不重复提交保留'); assert.equal(writes[1].chart.judgeLineList[0].numOfNotes, 2, '再次保存不丢音符');
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

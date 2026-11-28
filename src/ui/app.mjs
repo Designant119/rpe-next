@@ -1519,8 +1519,9 @@ function save() {
   noiseEditor.flush();
   checkpointEditTime();
   if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
-  const discardedDrafts = audioOnsets.draft ? audioOnsets.discardDraft() : 0;
-  if (discardedDrafts) notify(t('audio-noteforge.s8c4e1b9', { p0: discardedDrafts }), 'warning');
+  // 文案承诺手动保存等效于保留 NoteForge 采音：先把草稿转成正式音符再保存；放在 capture 之前，保存快照与 markSaved 拿到的都是转正后的谱面。
+  const keptDrafts = audioOnsets.draft ? audioOnsets.keepDraft() : 0;
+  if (keptDrafts) notify(t('audio-noteforge.s7e3d9b1', { p0: keptDrafts }), 'success');
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');

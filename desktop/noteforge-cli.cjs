@@ -11,11 +11,15 @@ const running = new Map();
 const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
 const stopped = () => Error('NoteForge 已停止');
 
-function checkPaths(root, python) {
+function checkRoot(root) {
   if (typeof root !== 'string' || !root || root.length > 400) throw Error('先填 NoteForge 目录（noteforge-infer 那一层）');
   if (!isAbsolute(root)) throw Error('NoteForge 目录必须是绝对路径');
   if (!existsSync(join(root, 'noteforge')) || !existsSync(join(root, 'models'))) throw Error('这个目录里没有 noteforge/ 和 models/');
   if (!existsSync(join(root, 'models', 'noteforge-r5.pt')) || !existsSync(join(root, 'models', 'config', 'r5-inference.json')) || !existsSync(join(root, 'models', 'mert2-source'))) throw Error('这个目录缺少 NoteForge 模型或配套文件');
+}
+
+function checkPaths(root, python) {
+  checkRoot(root);
   if (typeof python !== 'string' || !python || python.length > 400) throw Error('Python 路径无效');
 }
 
@@ -106,11 +110,12 @@ async function closeAll() {
   await Promise.all(jobs.map(job => job.done));
 }
 
+// 自动定位和手动填写走同一套目录检查：不完整的候选（缺 noteforge/、models/ 或模型文件）直接跳过，不留给后续 probe 再报错。
 function locateRoot(home = homedir()) {
   const candidates = ['noteforge/noteforge-infer', 'noteforge-infer', 'Downloads/noteforge-infer', 'Desktop/noteforge-infer', 'Documents/noteforge-infer', 'source/repos/noteforge-infer', 'projects/noteforge-infer'];
   for (const candidate of candidates) {
     const path = join(home, candidate);
-    if (existsSync(join(path, 'noteforge')) && existsSync(join(path, 'models'))) return path;
+    try { checkRoot(path); return path; } catch {}
   }
   return null;
 }

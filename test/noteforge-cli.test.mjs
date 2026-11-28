@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 const require = createRequire(import.meta.url);
-const { noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
+const { locateRoot, noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
 
 // 假的 NoteForge 目录和 Python：脚本只认 --audio 和 --out-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
 // 传入 script 可以整段替换 echo pid 之后的部分，用来控制输出的分块和退出码。
@@ -130,4 +130,21 @@ test('桌面 NoteForge 音频名不是字符串：建临时目录之前就报清
   }
   assert.deepEqual(await nfDirs(), before);
   assert.equal(existsSync(payload.started), false);
+});
+
+test('桌面 NoteForge 自动定位复用目录校验：缺模型文件的目录不返回，跳过往下找完整的', async context => {
+  const home = await mkdtemp(join(tmpdir(), 'rpe-nf-home-')); context.after(() => rm(home, { recursive: true, force: true }));
+  const files = ['models/noteforge-r5.pt', 'models/config/r5-inference.json', 'models/mert2-source'];
+  const complete = async root => { await mkdir(join(root, 'noteforge'), { recursive: true }); for (const file of files) { await mkdir(dirname(join(root, file)), { recursive: true }); await writeFile(join(root, file), ''); } };
+  const first = join(home, 'noteforge', 'noteforge-infer'), second = join(home, 'noteforge-infer');
+  assert.equal(locateRoot(home), null, '什么都没有时返回 null');
+  await mkdir(join(first, 'noteforge'), { recursive: true }); await mkdir(join(first, 'models'), { recursive: true });
+  assert.equal(locateRoot(home), null, '只有 noteforge/ 和 models/ 目录、缺模型文件：不返回');
+  await complete(second);
+  assert.equal(locateRoot(home), second, '不完整的靠前候选跳过，返回后面完整的');
+  await complete(first);
+  assert.equal(locateRoot(home), first, '都完整时按候选顺序返回');
+  for (const file of files) {
+    await rm(join(first, file)); assert.equal(locateRoot(home), second, `缺 ${file} 的目录不返回`); await writeFile(join(first, file), '');
+  }
 });

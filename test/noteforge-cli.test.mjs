@@ -9,16 +9,17 @@ const require = createRequire(import.meta.url);
 const { noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
 
 // 假的 NoteForge 目录和 Python：脚本只认 --audio 和 --out-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
+// 传入 script 可以整段替换 echo pid 之后的部分，用来控制输出的分块和退出码。
 const nfDirs = async () => (await readdir(tmpdir())).filter(name => name.startsWith('rpen-nf-')).sort();
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-async function fixture(context, mode) {
+async function fixture(context, mode, script) {
   const home = await mkdtemp(join(tmpdir(), 'rpe-nf-fixture-')); context.after(() => closeAll()); context.after(() => rm(home, { recursive: true, force: true }));
   const root = join(home, 'noteforge-infer'); await mkdir(join(root, 'noteforge'), { recursive: true }); await mkdir(join(root, 'models', 'config'), { recursive: true });
   for (const file of ['models/noteforge-r5.pt', 'models/config/r5-inference.json', 'models/mert2-source']) await writeFile(join(root, file), '');
   await writeFile(join(home, 'events.json'), JSON.stringify({ events: [{ onset_us: 1000000, end_us: 1500000, type: 1 }], duration_us: 4000000, mode: 'phira' }));
   const python = join(home, 'python');
   await writeFile(python, '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --audio) audio="$2"; shift;; --out-dir) out="$2"; shift;; esac; shift; done\ntouch "$(dirname "$0")/started"\necho "pid=$$ audio=$audio"\n'
-    + (mode === 'ok' ? 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n' : 'exec sleep 600\n'));
+    + (script ?? (mode === 'ok' ? 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n' : 'exec sleep 600\n')));
   await chmod(python, 0o755);
   return { id: 'nf-test', root, python, density: 6.5, consensus: 8, device: 'auto', style: {}, timing: [], bytes: Buffer.alloc(100), name: 'chart.wav', started: join(home, 'started') };
 }
@@ -101,4 +102,22 @@ test('桌面 NoteForge 子进程还没起时取消 IPC：记下停止标记，�
   assert.match(String((await failure).message), /已停止/);
   assert.equal(existsSync(payload.started), false);
   assert.deepEqual(await nfDirs(), before);
+});
+
+test('桌面 NoteForge stdout 按行回调：被 chunk 切开的一行只回调一次，一次到达的多行逐行回调，退出时补发没换行的尾巴', async context => {
+  const payload = await fixture(context, 'ok', 'printf "load"; sleep 0.2; printf "ing model\\n"; sleep 0.2; printf "step 1\\nstep 2\\r\\n\\n"; sleep 0.2; printf "no trailing newline"; mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n');
+  const values = [];
+  const result = await runNoteforge({ ...payload, id: 'nf-lines' }, value => { values.push(value); });
+  assert.equal(result.ok, true);
+  assert.match(values[0], /^pid=\d+ audio=\S+$/);
+  assert.deepEqual(values.slice(1), ['loading model', 'step 1', 'step 2', 'no trailing newline']);
+});
+
+test('桌面 NoteForge stderr 只留最后 4000 字符：超长的一行截尾巴，多行时报错仍取最后一行', async context => {
+  // 一行 1000 个 H 接 5000 个 x、不带换行：留尾部就是恰好 4000 个 x，留头部会以 H 开头，不限长则是 6000。
+  const long = await fixture(context, 'fail', 'printf "H%s" "$(head -c 5000 /dev/zero | tr "\\0" x)" >&2; exit 3\n');
+  const failure = await runNoteforge({ ...long, id: 'nf-stderr-long' }, () => {}).catch(error => error);
+  assert.equal(failure.message.length, 4000); assert.match(failure.message, /^x+$/);
+  const lines = await fixture(context, 'fail', 'printf "warn %s\\n" "$(head -c 9000 /dev/zero | tr "\\0" x)" >&2; printf "boom: model missing\\n" >&2; exit 3\n');
+  assert.equal(String((await runNoteforge({ ...lines, id: 'nf-stderr-lines' }, () => {}).catch(error => error)).message), 'boom: model missing');
 });

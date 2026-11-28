@@ -8,7 +8,7 @@ const { createHash } = require('node:crypto');
 const { existsSync } = require('node:fs');
 
 const running = new Map();
-const MAX_AUDIO = 256 * 1024 * 1024;
+const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
 const stopped = () => Error('NoteForge 已停止');
 
 function checkPaths(root, python) {
@@ -77,11 +77,14 @@ async function runNoteforge(payload, onProgress = () => {}) {
     const result = await new Promise((resolvePromise, rejectPromise) => {
       const child = job.child = spawn(python, args, { cwd: root, windowsHide: true });
       job.reject = rejectPromise;
-      let stderr = '';
-      child.stdout.on('data', chunk => onProgress(String(chunk).trim().slice(0, 300)));
-      child.stderr.on('data', chunk => { stderr += chunk; onProgress(String(chunk).trim().slice(-300)); });
+      let stderr = '', stdout = '';
+      // stdout 按行缓冲：凑满一行（\n 或 \r 结尾）才回调，chunk 边界切开的半截进度不往外发；退出时把最后没换行的尾巴也发出去。
+      const flush = () => { const lines = stdout.split(/\r\n|\r|\n/); stdout = lines.pop(); for (const line of lines) { const text = line.trim(); if (text) onProgress(text.slice(0, 300)); } };
+      child.stdout.on('data', chunk => { stdout += chunk; flush(); });
+      // stderr 可能刷个没完（warning、traceback），只留尾部一段；报错取最后一行够用。
+      child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-MAX_STDERR); onProgress(String(chunk).trim().slice(-300)); });
       child.on('error', error => { job.exit(); rejectPromise(Error('起不来 Python：' + error.message)); });
-      child.on('close', code => { job.exit(); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
+      child.on('close', code => { job.exit(); stdout += '\n'; flush(); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
     });
     const file = await readFile(join(out, 'draft-events.json'), 'utf8');
     const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];

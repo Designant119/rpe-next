@@ -53,13 +53,23 @@ export class AudioOnsetsPanel {
       localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); this.render();
     } catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); this.render(); }
   }
-  async analyze({ apply = true } = {}) {
+  // 解析阶段（取音源、解码、混音）和分析阶段都能取消。分析阶段走 onsets.cancel()；解析阶段解析本身可能要等解码
+  // 结束才停下，所以先作废令牌、面板立刻恢复空闲，旧流程等解析结束时发现令牌已换就不再往下走。
+  cancel() {
     if (this.onsets.busy) { this.onsets.cancel(); return; }
-    if (this.pending) return;
+    const controller = this.resolving; if (!controller) return;
+    controller.abort(); this.resolving = null; this.pending = false;
+    this.statusText = t(this.onsets.options.detector === 'noteforge' ? 'audio-noteforge.s2d7c9f3' : 'agent-commands.sb5b228a'); this.render();
+  }
+  async analyze({ apply = true } = {}) {
+    if (this.onsets.busy || this.pending) { this.cancel(); return; }
+    // resolving 兼作这次采音的令牌：只有仍持有令牌的流程才能改 pending 和收尾。
+    const controller = this.resolving = new AbortController();
     this.pending = true; this.render();
     try {
       const generation = this.onsets.generation, analysisSession = this.onsets.getSession?.();
-      const entry = await this.sources.resolveForAnalysis(), revision = this.sources.revision, offset = 0, selection = this.sources.selectedIds.join('\0');
+      const entry = await this.sources.resolveForAnalysis(undefined, controller.signal), revision = this.sources.revision, offset = 0, selection = this.sources.selectedIds.join('\0');
+      if (this.resolving !== controller) return;
       const current = Number(this.sources.getAudio().time) || 0, end = Math.min(offset + entry.buffer.duration, current + 10);
       if (!(end > current)) throw Error(t('audio-onsets.sfe4fd1b'));
       const range = this.sources.range(entry, current, end), options = this.onsets.options;
@@ -82,7 +92,14 @@ export class AudioOnsetsPanel {
         }
         else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
       } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }
-    } finally { this.pending = false; this.render(); }
+    } catch (error) {
+      // 已取消（或已被新一轮采音取代）的旧流程不再报错，免得盖掉新一轮的状态。
+      if (this.resolving !== controller) return;
+      throw error;
+    } finally {
+      if (this.resolving === controller) { this.resolving = null; this.pending = false; }
+      this.render();
+    }
   }
   render() {
     const onsets = this.onsets, detector = onsets.options.detector, isMapper = detector === 'mapper', isNoteforge = detector === 'noteforge', backend = this.backend(), bridged = Boolean(globalThis.rpenLocalService?.request), cli = Boolean(globalThis.rpenNoteforge?.run); this.host.replaceChildren(); this.host.append(node('h3', t('audio-onsets.s239ca8d')));
@@ -167,7 +184,7 @@ export class AudioOnsetsPanel {
       this.host.append(environment);
     }
     if (!isNoteforge) {
-      const controls = node('div', '', 'audio-source-actions'), analyze = this.button(onsets.busy ? t('audio-onsets.sed40b99') : t('audio-onsets.s0ddbe76'), () => this.analyze()); analyze.disabled = this.configuring || !this.sources.original; controls.append(analyze, this.button(t('audio-onsets.s143d8ea'), () => { onsets.clearPreview(); this.statusText = ''; })); this.host.append(controls);
+      const controls = node('div', '', 'audio-source-actions'), analyze = this.button(onsets.busy || this.pending ? t('audio-onsets.sed40b99') : t('audio-onsets.s0ddbe76'), () => this.analyze()); analyze.disabled = this.configuring || !this.sources.original; controls.append(analyze, this.button(t('audio-onsets.s143d8ea'), () => { onsets.clearPreview(); this.statusText = ''; })); this.host.append(controls);
     }
     this.lineTarget = node('p', '', 'hint audio-onsets-target'); this.host.append(this.lineTarget); this.updateLineTarget();
     const insertRow = node('div', '', 'audio-source-actions'), positionLabel = node('label', t('audio-noteforge.s7d2c5b8'), 'field'), position = node('input'); position.type = 'number'; position.step = 10; position.value = this.positionX; position.setAttribute('aria-label', t('audio-noteforge.s7d2c5b8')); position.disabled = onsets.busy || this.pending; position.onchange = () => { this.positionX = Number(position.value) || 0; };
@@ -184,7 +201,7 @@ export class AudioOnsetsPanel {
     });
     insert.disabled = onsets.busy || this.pending || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
     if (isNoteforge) {
-      const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); if (onsets.busy) actionRow.append(this.button(t('audio-onsets.sed40b99'), () => onsets.cancel())); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
+      const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); if (onsets.busy || this.pending) actionRow.append(this.button(t('audio-onsets.sed40b99'), () => this.cancel())); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
       if (draft) {
         const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { const removed = onsets.discardDraft(); this.statusText = t('audio-noteforge.s8c4e1b9', { p0: removed }); });
         discard.disabled = onsets.busy || this.pending; discardRow.append(discard); this.host.append(discardRow);

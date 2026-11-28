@@ -117,3 +117,68 @@ test('NoteForge 占比合计提示：超限显示“不能超过 100%”，浮�
   assert.equal(totalHint({ noteforgeTapRatio: .5, noteforgeHoldRatio: .2 }), t('audio-noteforge.s7f2c4b9', { p0: 70, p1: 30 }), '未满 100% 显示自动补齐');
   assert.equal(totalHint({}), t('audio-noteforge.s2c8e4a7'), '全空显示由 NoteForge 决定');
 });
+
+function fakeDom(context) {
+  const previous = { document: globalThis.document, Option: globalThis.Option };
+  globalThis.document = { createElement: tag => new FakeElement(tag) }; globalThis.Option = class extends FakeElement { constructor(text, value) { super('option'); this.text = text; this.value = value; } };
+  context.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+}
+// 音源解析卡住：记下每次传入的 signal，由测试决定每次解析何时结束、怎么结束。
+function stuckSources() {
+  const pending = [];
+  return { pending, sources: { original: {}, revision: 1, selectedIds: ['original'], getAudio: () => ({ time: 0 }), range: () => ({ startSeconds: 0, endSeconds: 10 }), isCurrent: () => true,
+    resolveForAnalysis: (id, signal) => { let resolve, reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail; }); const wait = { promise, resolve, reject }; pending.push({ signal, ...wait }); return promise; } } };
+}
+function stubOnsets(overrides = {}) {
+  const onsets = new EventTarget();
+  return Object.assign(onsets, { options: { detector: 'noteforge', noteforgeLevel: 4, noteforgeSamples: 1, noteforgeMaxChord: 1, noteforgeRangeUnit: 'seconds', noteforgeStart: 0, noteforgeEnd: 0, minGap: .02, minConfidence: .35 }, generation: 0, busy: false, progress: null, detector: {}, mapper: {}, configure() {}, getSession: () => null, changed() {}, cancel() {}, analyze: async () => ({ peaks: [] }), applyPeaks: () => ({ added: 1, skipped: 0 }), placementXs: () => [] }, overrides);
+}
+const buttonsWith = (panel, ...labels) => elements(panel.host).filter(element => element.tag === 'button' && labels.includes(element.textContent));
+
+test('NoteForge 采音面板解析阶段（pending、尚未 busy）也显示取消按钮：点击立刻作废解析并恢复空闲，解析随后结束也不再分析、不报错', async context => {
+  fakeDom(context);
+  const stuck = stuckSources(), onsets = stubOnsets(); let analysed = 0, cancelled = 0; onsets.analyze = async () => { analysed++; return { peaks: [] }; }; onsets.cancel = () => { cancelled++; };
+  const notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  const cancelButtons = () => buttonsWith(panel, t('audio-onsets.sed40b99'));
+  assert.equal(cancelButtons().length, 0);
+  const running = panel.analyze({ apply: false });
+  assert.equal(panel.pending, true); assert.equal(onsets.busy, false);
+  const [cancel] = cancelButtons(); assert.ok(cancel, '解析阶段应有取消按钮');
+  await cancel.onclick();
+  assert.equal(cancelled, 0, '解析阶段没有分析任务可取消，不走 onsets.cancel()');
+  assert.equal(panel.pending, false); assert.equal(cancelButtons().length, 0, '取消后面板立刻恢复空闲');
+  assert.equal(panel.statusText, t('audio-noteforge.s2d7c9f3')); assert.equal(stuck.pending[0].signal.aborted, true, '解析应收到中止信号');
+  // 解析随后以 AbortError 结束（也可能正常返回）：旧流程安静退出，不再调用分析，也不弹报错。
+  stuck.pending[0].reject(Object.assign(new Error('任务已停止'), { name: 'AbortError' })); await running;
+  assert.equal(analysed, 0); assert.equal(panel.pending, false); assert.deepEqual(notices, []);
+});
+
+test('解析阶段取消后可以立刻重新采音：旧流程收尾不影响新一轮，新一轮照常走到分析', async context => {
+  fakeDom(context);
+  const stuck = stuckSources(), onsets = stubOnsets(); let analysed = 0; onsets.analyze = async () => { analysed++; return { peaks: [] }; };
+  const notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  const first = panel.analyze({ apply: false });
+  panel.cancel(); assert.equal(panel.pending, false);
+  const second = panel.analyze({ apply: false });
+  assert.equal(panel.pending, true); assert.equal(stuck.pending.length, 2); assert.equal(buttonsWith(panel, t('audio-onsets.sed40b99')).length, 1);
+  // 旧流程此时才正常返回：不能把新一轮的 pending 清掉，也不能抢着分析。
+  stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await first;
+  assert.equal(panel.pending, true, '旧流程收尾不应影响新一轮'); assert.equal(analysed, 0); assert.equal(buttonsWith(panel, t('audio-onsets.sed40b99')).length, 1);
+  stuck.pending[1].resolve({ id: 'original', buffer: { duration: 10 } }); await second;
+  assert.equal(analysed, 1); assert.equal(panel.pending, false); assert.equal(buttonsWith(panel, t('audio-onsets.sed40b99')).length, 0); assert.deepEqual(notices, []);
+});
+
+test('其他采音方式的“预览”按钮在解析阶段也显示“取消采音”，点击同样中止解析', async context => {
+  fakeDom(context);
+  const stuck = stuckSources(), onsets = stubOnsets(); onsets.options = { ...onsets.options, detector: 'flux', device: 'auto', minGap: .08 };
+  const panel = new AudioOnsetsPanel(onsets, stuck.sources, () => {});
+  const analyse = () => buttonsWith(panel, t('audio-onsets.sed40b99'), t('audio-onsets.s0ddbe76'))[0];
+  assert.equal(analyse().textContent, t('audio-onsets.s0ddbe76'));
+  const running = panel.analyze();
+  assert.equal(analyse().textContent, t('audio-onsets.sed40b99'), '解析阶段应显示取消');
+  await analyse().onclick();
+  assert.equal(panel.pending, false); assert.equal(analyse().textContent, t('audio-onsets.s0ddbe76'));
+  assert.equal(panel.statusText, t('agent-commands.sb5b228a')); assert.equal(stuck.pending[0].signal.aborted, true);
+  stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running;
+  assert.equal(panel.pending, false);
+});

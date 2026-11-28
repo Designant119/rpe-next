@@ -18,6 +18,8 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeDevice: 'auto',
   layoutEnabled: false,
   noteforgeSnap: true,
+  noteforgeFlickRatio: null,
+  noteforgeDragRatio: null,
 });
 
 const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
@@ -44,6 +46,7 @@ export function validateNoteforgeSettings(settings) {
   if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   if (typeof settings.layoutEnabled !== 'boolean') throw Error(t('audio-noteforge.s4b7c2d9'));
   if (typeof settings.noteforgeSnap !== 'boolean') throw Error(t('audio-noteforge.s9e2b5d8'));
+  for (const key of ['noteforgeFlickRatio', 'noteforgeDragRatio']) if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0 || Number(settings[key]) > 1)) throw Error(t('audio-noteforge.s2f7c4a9'));
   return { ...settings, noteforgeUrl: url };
 }
 
@@ -105,7 +108,8 @@ export function placeNoteforgeNotes(chart, lineIndex, entries, draft = false) {
     const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    const note = createNote(1, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
+    const type = entry.type === 'flick' ? 3 : entry.type === 'drag' ? 4 : 1;
+    const note = createNote(type, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
   }
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime));
   line.numOfNotes = line.notes.length;

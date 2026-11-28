@@ -76,6 +76,19 @@ test('NoteForge 采音按开关吸附到当前编辑区网格，关闭后保留�
   assert.equal(beatValue(off.draft.notes[0].startTime), .26);
 });
 
+test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Tap', () => {
+  const single = new AudioOnsets({ getSession: () => new EditorSession() });
+  single.applyPeaks([{ seconds: .5, type: 'flick' }], { lineIndex: 0, draft: true });
+  assert.equal(single.draft.notes[0].type, 3);
+  single.discardDraft();
+  const chord = new AudioOnsets({ getSession: () => new EditorSession() });
+  chord.applyPeaks([{ seconds: .5, type: 'flick' }, { seconds: .5, type: 'drag' }], { lineIndex: 0, draft: true });
+  assert.deepEqual(chord.draft.notes.map(note => note.type), [3, 4]);
+  chord.configure({ noteforgeFlickRatio: .3, noteforgeDragRatio: null });
+  assert.equal(chord.options.noteforgeFlickRatio, .3);
+  assert.throws(() => chord.configure({ noteforgeDragRatio: 7 }), /占比/);
+});
+
 test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {
   let current = new EditorSession(); const onsets = new AudioOnsets({ getSession: () => current });
   const placed = onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, draft: true });

@@ -121,6 +121,10 @@ export class LocalNoteforge {
 
     progress({ stage: 'draft', message: t('audio-noteforge.s5b0d9e3') });
     const body = { audio_id: audio.audio_id, mode: 'phira', level: options.noteforgeLevel, samples: options.noteforgeSamples, aggregation: 'vote' };
+    const style = {};
+    if (options.noteforgeFlickRatio != null) style.flick = Number(options.noteforgeFlickRatio);
+    if (options.noteforgeDragRatio != null) style.drag = Number(options.noteforgeDragRatio);
+    if (Object.keys(style).length) body.style = style;
     if (Array.isArray(options.timing) && options.timing.length) body.timing = { segments: windowed ? sliceTiming(options.timing, offsetMs, lengthMs) : options.timing };
     const draft = await this.request('/v1/drafts', options, { method: 'POST', json: body }, signal);
     if (!draft?.draft_id) throw Error(t('audio-noteforge.s1a7e5b9'));

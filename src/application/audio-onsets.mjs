@@ -94,7 +94,7 @@ export class AudioOnsets extends EventTarget {
     });
     const keys = snapping ? beats.map(beat => beat.toFixed(6)) : peaks.map(peak => Number(peak.seconds).toFixed(6));
     if (Array.isArray(xs) && xs.length) {
-      const entries = peaks.map((peak, index) => ({ beat: beats[index], x: xs[index] ?? positionX }));
+      const entries = peaks.map((peak, index) => ({ beat: beats[index], x: xs[index] ?? positionX, type: peak.type }));
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
@@ -110,7 +110,7 @@ export class AudioOnsets extends EventTarget {
         const spacing = count > 1 ? Math.min(200, 1350 / (count - 1)) : 0, half = (count - 1) * spacing / 2;
         const center = count > 1 ? Math.max(-675 + half, Math.min(675 - half, positionX)) : positionX;
         const x = count > 1 ? center + (slot - (count - 1) / 2) * spacing : positionX;
-        return { beat: beats[index], x: Math.max(-675, Math.min(675, x)) };
+        return { beat: beats[index], x: Math.max(-675, Math.min(675, x)), type: peak.type };
       });
       const placed = placeNoteforgeNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
@@ -118,7 +118,7 @@ export class AudioOnsets extends EventTarget {
       if (draft) this.draft = this.draftState(session, target, placed.added);
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
-    const result = agentTapNotes(chart, target, beats, positionX, draft);
+    const result = agentTapNotes(chart, target, beats, positionX, draft, peaks.map(peak => peak.type));
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));
     session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), result.chart);
     if (draft) this.draft = this.draftState(session, target, result.added);

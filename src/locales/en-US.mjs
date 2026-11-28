@@ -4313,6 +4313,7 @@ export default {
     'audio-noteforge.s3d9a7e2': 'Desktop runs NoteForge in a Python child process on demand; it exits when done and holds no memory at rest.',
     'audio-noteforge.s8b7e2c5': 'The first run computes features for the whole song and is slow; later runs reuse the cache.',
     'audio-noteforge.s2a8f5c1': "Desktop connects to local 8808 directly; no address needed.",
+    'audio-noteforge.s6b4d2e8': 'Target line: {p0} · {p1}',
     'audio-layout.s7d1e4b9': "Desktop connects to local 8819 directly; no address needed.",
     'audio-layout.s1d7c2a5': "Invalid layout service address",
     'audio-layout.s8b3e6f1': "Invalid layout toggle value",

@@ -4307,6 +4307,7 @@ export default {
     'audio-noteforge.s3d9a7e2': '桌面版按需起 Python 子进程，跑完就退出，不占常驻内存。',
     'audio-noteforge.s8b7e2c5': '第一次跑要算整曲特征，会慢；同一首歌再跑会复用缓存。',
     'audio-noteforge.s2a8f5c1': "桌面版直连本机 8808，不用填地址。",
+    'audio-noteforge.s6b4d2e8': '落点判定线：{p0} · {p1}',
     'audio-layout.s7d1e4b9': "桌面版直连本机 8819，不用填地址。",
     'audio-layout.s1d7c2a5': "排键服务地址无效",
     'audio-layout.s8b3e6f1': "排键开关取值无效",

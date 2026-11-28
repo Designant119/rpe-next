@@ -1,7 +1,6 @@
 import { ONSET_DETECTORS } from '../core/audio-onsets.mjs';
 import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
-import { NOTEFORGE_MODES } from '../core/noteforge.mjs';
 import { t } from '../i18n.mjs';
 
 const node = (tag, text = '', className = '') => { const element = document.createElement(tag); element.textContent = text; element.className = className; return element; };
@@ -43,7 +42,7 @@ export class AudioOnsetsPanel {
     const result = await this.onsets.analyze(entry.buffer, { ...range, sourceOffset: offset });
     if (revision !== this.sources.revision || !this.sources.isCurrent(entry)) throw Error(t('audio-onsets.s5655475'));
     this.onsets.preview = { ...result, buffer: entry.buffer, source: entry.id, selection, sourceRevision: revision, offsetSeconds: 0 }; this.onsets.changed();
-    if (options.detector === 'noteforge') this.statusText = t('audio-noteforge.s1f7c3a8', { p0: result.peaks.length, p1: options.noteforgeMode === 'phira' ? 'Phira' : 'osu!mania 4K', p2: Number(options.noteforgeLevel).toFixed(1) });
+    if (options.detector === 'noteforge') this.statusText = t('audio-noteforge.s1f7c3a8', { p0: result.peaks.length, p1: 'Phira', p2: Number(options.noteforgeLevel).toFixed(1) });
     else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
   }
   render() {
@@ -62,8 +61,7 @@ export class AudioOnsetsPanel {
       for (const [name, title, type] of [['noteforgeUrl', t('audio-noteforge.s3e8b1d4'), 'text']]) {
         const label = node('label', title, 'field'), input = node('input'); input.type = type; input.value = onsets.options[name] ?? ''; input.setAttribute('aria-label', title); input.disabled = onsets.busy || this.configuring; input.onchange = () => { try { this.setting(name, input.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
-      const modeLabel = node('label', t('audio-noteforge.s2c8d5a1'), 'field'), mode = node('select'); mode.setAttribute('aria-label', t('audio-noteforge.s2c8d5a1')); mode.replaceChildren(...NOTEFORGE_MODES.map(entry => new Option(entry.name, entry.id))); mode.value = onsets.options.noteforgeMode; mode.disabled = onsets.busy || this.configuring; mode.onchange = () => { try { this.setting('noteforgeMode', mode.value); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; modeLabel.append(mode); this.host.append(modeLabel);
-      if (onsets.options.noteforgeMode === 'phira') {
+      {
         const label = node('label', t('audio-noteforge.s5f1d8b3'), 'field'), input = node('input'); input.type = 'number'; input.min = .1; input.max = 60; input.step = .1; input.value = onsets.options.noteforgeLevel; input.setAttribute('aria-label', t('audio-noteforge.s5f1d8b3')); input.disabled = onsets.busy; input.onchange = () => { try { this.setting('noteforgeLevel', Number(input.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; label.append(input); this.host.append(label);
       }
       const samplesLabel = node('label', t('audio-noteforge.s2a6e4c9'), 'field'), samples = node('input'); samples.type = 'number'; samples.min = 1; samples.max = 16; samples.step = 1; samples.value = onsets.options.noteforgeSamples; samples.setAttribute('aria-label', t('audio-noteforge.s2a6e4c9')); samples.disabled = onsets.busy; samples.onchange = () => { try { this.setting('noteforgeSamples', Number(samples.value)); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; samplesLabel.append(samples); this.host.append(samplesLabel);

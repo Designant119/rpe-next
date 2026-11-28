@@ -48,8 +48,7 @@ export class LocalNoteforge {
     checkAgentSignal(signal);
 
     progress({ stage: 'draft', message: t('audio-noteforge.s5b0d9e3') });
-    const body = { audio_id: audio.audio_id, mode: options.noteforgeMode, samples: options.noteforgeSamples, aggregation: 'vote' };
-    if (options.noteforgeMode === 'phira') body.level = options.noteforgeLevel;
+    const body = { audio_id: audio.audio_id, mode: 'phira', level: options.noteforgeLevel, samples: options.noteforgeSamples, aggregation: 'vote' };
     if (Array.isArray(options.timing) && options.timing.length) body.timing = { segments: options.timing };
     const draft = await this.request('/v1/drafts', options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, signal);
     if (!draft?.draft_id) throw Error(t('audio-noteforge.s1a7e5b9'));

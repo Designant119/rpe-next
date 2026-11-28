@@ -12,6 +12,8 @@ import { agentTapNotes } from '../core/agent-chart.mjs';
 import { TempoMap } from '../core/tempo.mjs';
 import { t } from '../i18n.mjs';
 
+const sameBeat = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => Number(value) === Number(right[index]));
+
 export class AudioOnsets extends EventTarget {
   constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), layout = new LocalLayout(), getTiming, getSession } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.layout = layout; this.getTiming = getTiming; this.getSession = getSession; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, ...LAYOUT_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); }
   changed() { this.dispatchEvent(new Event('change')); }
@@ -78,7 +80,7 @@ export class AudioOnsets extends EventTarget {
     finally { this.progress = null; this.changed(); }
   }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
-  applyPeaks(peaks, { positionX = 0, xs, lineIndex } = {}) {
+  applyPeaks(peaks, { positionX = 0, xs, lineIndex, draft = false } = {}) {
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;
     const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
@@ -86,15 +88,33 @@ export class AudioOnsets extends EventTarget {
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
     if (Array.isArray(xs) && xs.length) {
       const entries = peaks.map((peak, index) => ({ beat: tempo.beat(peak.seconds - offset, factor), x: xs[index] ?? positionX }));
-      const placed = placeLayoutNotes(chart, target, entries);
+      const placed = placeLayoutNotes(chart, target, entries, draft);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
-      session.commit(t('audio-layout.s9b4e7c2'), placed.chart);
+      session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-layout.s9b4e7c2'), placed.chart);
+      if (draft) this.draft = { lineIndex: target, notes: placed.added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) };
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
     const beats = peaks.map(peak => tempo.beat(peak.seconds - offset, factor));
-    const result = agentTapNotes(chart, target, beats, positionX);
+    const result = agentTapNotes(chart, target, beats, positionX, draft);
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));
-    session.commit(t('audio-noteforge.s4d8a1c5'), result.chart);
+    session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), result.chart);
+    if (draft) this.draft = { lineIndex: target, notes: result.added.map(note => ({ startTime: [...note.startTime], positionX: note.positionX, type: note.type })) };
     return { added: result.count, skipped: beats.length - result.count, candidates: beats.length };
+  }
+  keepDraft() {
+    const draft = this.draft, session = this.getSession?.(); if (!draft) throw Error(t('audio-noteforge.s6c2b8e1')); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
+    const chart = structuredClone(session.chart), line = chart.judgeLineList?.[draft.lineIndex], wanted = draft.notes.slice(); let kept = 0;
+    if (line?.notes) for (const note of line.notes) { if (Number(note.isFake) !== 1) continue; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) continue; wanted.splice(index, 1); note.isFake = 0; note.alpha = 255; kept++; }
+    if (kept) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s4b7d1a9'), chart); }
+    this.draft = null; this.preview = null; this.changed(); return kept;
+  }
+  discardDraft() {
+    const draft = this.draft, session = this.getSession?.(); let removed = 0;
+    if (draft && session?.chart) {
+      const chart = structuredClone(session.chart), line = chart.judgeLineList?.[draft.lineIndex], wanted = draft.notes.slice();
+      if (line?.notes) line.notes = line.notes.filter(note => { if (Number(note.isFake) !== 1) return true; const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime)); if (index < 0) return true; wanted.splice(index, 1); removed++; return false; });
+      if (removed) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s2e8c4b6'), chart); }
+    }
+    this.draft = null; this.preview = null; this.changed(); return removed;
   }
 }

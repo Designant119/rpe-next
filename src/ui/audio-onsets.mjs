@@ -38,10 +38,10 @@ export class AudioOnsetsPanel {
     catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); }
     finally { this.configuring = false; this.render(); }
   }
-  setting(name, value) { this.onsets.configure({ [name]: value }); localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); }
+  setting(name, value) { if (this.onsets.draft) this.onsets.discardDraft(); this.onsets.configure({ [name]: value }); localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); }
   changeRangeUnit(unit) {
     const previous = this.onsets.options.noteforgeRangeUnit === 'beats' ? 'beats' : 'seconds';
-    if (unit === previous) return;
+    if (unit === previous) return; if (this.onsets.draft) this.onsets.discardDraft();
     let start = Math.max(0, Number(this.onsets.options.noteforgeStart) || 0), end = Math.max(0, Number(this.onsets.options.noteforgeEnd) || 0);
     try {
       if (unit === 'beats') {
@@ -77,7 +77,7 @@ export class AudioOnsetsPanel {
           const xs = options.layoutEnabled ? await this.onsets.layoutPeaks(result.peaks) : null;
           const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex });
           this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
-        } else this.statusText = t('audio-noteforge.s4d8b2f6', { p0: result.peaks.length });
+        } else { const xs = options.layoutEnabled ? await this.onsets.layoutPeaks(result.peaks) : null; const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, draft: true }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
       }
       else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
     } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }
@@ -165,18 +165,21 @@ export class AudioOnsetsPanel {
     }
     this.lineTarget = node('p', '', 'hint audio-onsets-target'); this.host.append(this.lineTarget); this.updateLineTarget();
     const insertRow = node('div', '', 'audio-source-actions'), positionLabel = node('label', t('audio-noteforge.s7d2c5b8'), 'field'), position = node('input'); position.type = 'number'; position.step = 10; position.value = this.positionX; position.setAttribute('aria-label', t('audio-noteforge.s7d2c5b8')); position.disabled = onsets.busy; position.onchange = () => { this.positionX = Number(position.value) || 0; };
-    const draft = isNoteforge && Boolean(onsets.preview);
+    const draft = isNoteforge && Boolean(onsets.draft);
     const insert = this.button(draft ? t('audio-noteforge.s9b3d1c7') : isNoteforge ? t('audio-noteforge.s7c1e9a4') : t('audio-noteforge.s6e8b2d4'), async () => {
-      if (isNoteforge && !draft) { await this.analyze({ apply: false }); return; }
+      if (isNoteforge) {
+        if (!draft) { await this.analyze({ apply: false }); return; }
+        const kept = onsets.keepDraft(); this.statusText = t('audio-noteforge.s7e3d9b1', { p0: kept }); return;
+      }
       if (!onsets.preview) throw Error(t('audio-noteforge.s3d1a7e5'));
       const xs = onsets.options.layoutEnabled ? await onsets.layoutPeaks(onsets.preview.peaks) : null; const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
-      this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped }); if (draft) onsets.clearPreview();
+      this.statusText = xs ? t('audio-layout.s6d2b8e4', { p0: result.added, p1: result.skipped }) : t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped });
     });
     insert.disabled = onsets.busy || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
     if (isNoteforge) {
       const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); this.host.append(actionRow);
       if (draft) {
-        const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { onsets.clearPreview(); this.statusText = t('audio-noteforge.s8c4e1b9'); });
+        const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { const removed = onsets.discardDraft(); this.statusText = t('audio-noteforge.s8c4e1b9', { p0: removed }); });
         discard.disabled = onsets.busy; discardRow.append(discard); this.host.append(discardRow);
       }
       const positionRow = node('div', '', 'audio-source-actions'); positionRow.append(positionLabel); this.host.append(positionRow);

@@ -104,12 +104,12 @@ export function agentCircle(chart, options) {
   if (active) area.activeIntervals = [{ startTime: area.appearTime, endTime: area.disappearTime, readyFlash: 0.5 }];
   const next = { ...chart, blockAreaList: [...(chart.blockAreaList ?? []), area] }; assertChart(next); return { chart: next, index: next.blockAreaList.length - 1, count: count * 2 };
 }
-export function agentTapNotes(chart, lineIndex, beats, positionX = 0) {
+export function agentTapNotes(chart, lineIndex, beats, positionX = 0, draft = false) {
   const next = structuredClone(chart), line = next.judgeLineList[lineIndex]; if (!line) throw Error(t('agent-chart.s181a573'));
   const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type) && note.positionX === positionX).map(note => beatValue(note.startTime).toFixed(6)));
   const holds = new IntervalIndex((line.notes ?? []).filter(note => !note.isFake && note.type === 2 && Math.abs(note.positionX - positionX) < 1e-7), note => beatValue(note.startTime), note => beatValue(note.endTime));
   const added = [];
-  for (const beat of beats) { const time = agentBeat(beat); if (!existing.has(time.toFixed(6)) && !holds.has(time - 1e-7, time + 1e-7)) { added.push(createNote(1, time, positionX)); existing.add(time.toFixed(6)); } }
+  for (const beat of beats) { const time = agentBeat(beat); if (!existing.has(time.toFixed(6)) && !holds.has(time - 1e-7, time + 1e-7)) { const note = createNote(1, time, positionX); if (draft) { note.isFake = 1; note.alpha = 128; } added.push(note); existing.add(time.toFixed(6)); } }
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime)); line.numOfNotes = line.notes.length;
-  assertChart(next); return { chart: next, count: added.length };
+  assertChart(next); return { chart: next, count: added.length, added };
 }

@@ -39,7 +39,7 @@ export function layoutPositions(xs) {
 }
 
 // 按每个音符自己的 x 落 Tap，同一时刻不同 x 允许并存（等于排成双押）。
-export function placeLayoutNotes(chart, lineIndex, entries) {
+export function placeLayoutNotes(chart, lineIndex, entries, draft = false) {
   const next = structuredClone(chart), line = next.judgeLineList[lineIndex];
   if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
   const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${Number(note.positionX ?? 0).toFixed(3)}`));
@@ -50,10 +50,10 @@ export function placeLayoutNotes(chart, lineIndex, entries) {
     const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    added.push(createNote(1, beat, x));
+    const note = createNote(1, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; } added.push(note);
   }
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime));
   line.numOfNotes = line.notes.length;
   assertChart(next);
-  return { chart: next, count: added.length };
+  return { chart: next, count: added.length, added };
 }

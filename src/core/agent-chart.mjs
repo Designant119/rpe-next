@@ -109,7 +109,9 @@ export function agentTapNotes(chart, lineIndex, beats, positionX = 0, draft = fa
   const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2].includes(note.type) && note.positionX === positionX).map(note => beatValue(note.startTime).toFixed(6)));
   const holds = new IntervalIndex((line.notes ?? []).filter(note => !note.isFake && note.type === 2 && Math.abs(note.positionX - positionX) < 1e-7), note => beatValue(note.startTime), note => beatValue(note.endTime));
   const added = [];
-  beats.forEach((beat, index) => { const time = agentBeat(beat); if (!existing.has(time.toFixed(6)) && !holds.has(time - 1e-7, time + 1e-7)) { const value = types?.[index], rawEnd = ends?.[index], held = value === 'hold' && Number.isFinite(Number(rawEnd)) && Number(rawEnd) > time + 1e-9, type = held ? 2 : value === 'flick' ? 3 : value === 'drag' ? 4 : 1; const note = createNote(type, time, positionX, held ? Number(rawEnd) : time); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note); existing.add(time.toFixed(6)); } });
+  // Hold 尾拍只认真正的有限数值：null/''/false/[] 经 Number() 都会变成 0，负拍上的 Hold 会被当成“Hold 到第 0 拍”。
+  const holdEnd = rawEnd => typeof rawEnd === 'number' && Number.isFinite(rawEnd) ? rawEnd : NaN;
+  beats.forEach((beat, index) => { const time = agentBeat(beat); if (!existing.has(time.toFixed(6)) && !holds.has(time - 1e-7, time + 1e-7)) { const value = types?.[index], end = holdEnd(ends?.[index]), held = value === 'hold' && end > time + 1e-9, type = held ? 2 : value === 'flick' ? 3 : value === 'drag' ? 4 : 1; const note = createNote(type, time, positionX, held ? end : time); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note); existing.add(time.toFixed(6)); } });
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime)); line.numOfNotes = line.notes.length;
   assertChart(next); return { chart: next, count: added.length, added };
 }

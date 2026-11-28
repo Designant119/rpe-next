@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { analyzeAgentAudio, quantizeAgentPeaks } from '../src/core/agent-audio.mjs';
 import { agentTapNotes } from '../src/core/agent-chart.mjs';
 import { createChart, createNote } from '../src/core/chart.mjs';
+import { beatValue } from '../src/core/beat.mjs';
 
 function audio(samples, rate = 12000) {
   const channels = Array.isArray(samples) ? samples : [samples];
@@ -56,6 +57,21 @@ test('自适应量化只吸附靠近网格的起音，严格/不量化模式独�
 test('采音不在同位置Hold身体和端点中生成Tap，假音符不阻止真实采音', () => {
   const chart = createChart(); chart.judgeLineList[0].notes = [createNote(2, 1, 0, 3), { ...createNote(1, 4, 0), isFake: 1 }];
   const result = agentTapNotes(chart, 0, [.5, 1, 2, 3, 4]); assert.equal(result.count, 2); assert.equal(result.chart.judgeLineList[0].notes.length, 4);
+});
+
+test('Hold 的尾拍不是有效数值（null/undefined/空串/false/[]）时落成 Tap，负拍上不会多出一条到第 0 拍的 Hold', () => {
+  const chart = createChart();
+  for (const endBeat of [null, undefined, '', false, []]) {
+    const label = `endBeat=${JSON.stringify(endBeat)}`;
+    const result = agentTapNotes(chart, 0, [-2, 1], 0, false, ['hold', 'hold'], [endBeat, endBeat]);
+    assert.equal(result.count, 2, label);
+    assert.deepEqual(result.added.map(note => note.type), [1, 1], label);
+    // Tap 的尾拍等于首拍；修复前负拍那条是 type 2、尾拍 0。
+    assert.deepEqual(result.added.map(note => beatValue(note.endTime)), [-2, 1], label);
+  }
+  // 合法数值的尾拍照常落成 Hold。
+  const held = agentTapNotes(chart, 0, [1], 0, false, ['hold'], [3]);
+  assert.equal(held.added[0].type, 2); assert.equal(beatValue(held.added[0].endTime), 3);
 });
 
 test('持续伴奏和噪声背景下仍能找到弱起音，不把底噪每帧都当成音符', async () => {

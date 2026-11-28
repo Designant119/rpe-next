@@ -4309,6 +4309,7 @@ export default {
     'audio-noteforge.s2a8f5c1': "桌面版直连本机 8808，不用填地址。",
     'audio-noteforge.s6b4d2e8': '落点判定线：{p0} · {p1}',
     'audio-noteforge.s8f2a6d1': '落点判定线：{p0} / {p1}',
+    'audio-noteforge.s9d3f7a1': '落点判定线：第 {p0} 根',
     'audio-noteforge.s7e5b2c9': '（分析中锁定）',
     'audio-layout.s7d1e4b9': "桌面版直连本机 8819，不用填地址。",
     'audio-layout.s1d7c2a5': "排键服务地址无效",

@@ -4315,6 +4315,7 @@ export default {
     'audio-noteforge.s2a8f5c1': "Desktop connects to local 8808 directly; no address needed.",
     'audio-noteforge.s6b4d2e8': 'Target line: {p0} · {p1}',
     'audio-noteforge.s8f2a6d1': 'Target line: {p0} / {p1}',
+    'audio-noteforge.s9d3f7a1': 'Target line: #{p0}',
     'audio-noteforge.s7e5b2c9': ' (locked while analyzing)',
     'audio-layout.s7d1e4b9': "Desktop connects to local 8819 directly; no address needed.",
     'audio-layout.s1d7c2a5': "Invalid layout service address",

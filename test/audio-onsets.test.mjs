@@ -90,6 +90,13 @@ test('NoteForge 返回的 Flick 和 Drag 会保留键型，不会全都落成 Ta
   assert.throws(() => chord.configure({ noteforgeFlickRatio: 1, noteforgeDragRatio: 1 }), /不能超过/);
 });
 
+test('NoteForge 返回的 Tap 和 Hold 也会保留键型，Hold 用 end_ms 做尾拍', () => {
+  const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
+  const placed = onsets.applyPeaks([{ seconds: .5, type: 'tap' }, { seconds: 1, type: 'hold', endSeconds: 1.5 }, { seconds: 2, type: 'flick' }], { lineIndex: 0, draft: true });
+  assert.deepEqual(onsets.draft.notes.map(note => note.type), [1, 2, 3]);
+  assert.equal(beatValue(onsets.draft.notes[1].startTime), 2); assert.equal(beatValue(onsets.draft.notes[1].endTime), 3);
+});
+
 test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保存快照也会滤掉橙色草稿', () => {
   let current = new EditorSession(); const onsets = new AudioOnsets({ getSession: () => current });
   const placed = onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, draft: true });

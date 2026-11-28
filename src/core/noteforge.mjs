@@ -78,7 +78,8 @@ export function selectNoteforgePeaks(notes, { startSeconds, endSeconds, minGap =
     if (!Number.isFinite(note?.time_ms) || note.time_ms < 0 || !noteTypes.has(note.type)) throw Error(t('audio-noteforge.s8f4d1a7'));
     const seconds = note.time_ms / 1000;
     if (seconds < startSeconds - 1e-7 || seconds >= endSeconds - 1e-7) continue;
-    const key = Math.round(seconds * 1000000), peak = { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null };
+    const endSeconds = Number(note.end_ms) / 1000;
+    const key = Math.round(seconds * 1000000), peak = { seconds: Number(seconds.toFixed(6)), strength: 1, confidence: 1, band: 'mixed', type: note.type, multiplicity: 1, x: note.x ?? null, ...(Number.isFinite(endSeconds) && endSeconds > seconds + 1e-6 ? { endSeconds: Number(endSeconds.toFixed(6)) } : {}) };
     const group = grouped.get(key); if (group) group.push(peak); else grouped.set(key, [peak]);
   }
   const selected = [];
@@ -109,8 +110,9 @@ export function placeNoteforgeNotes(chart, lineIndex, entries, draft = false) {
     const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    const type = entry.type === 'flick' ? 3 : entry.type === 'drag' ? 4 : 1;
-    const note = createNote(type, beat, x); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
+    const held = entry.type === 'hold' && Number.isFinite(Number(entry.endBeat)) && Number(entry.endBeat) > beat + 1e-9;
+    const type = held ? 2 : entry.type === 'flick' ? 3 : entry.type === 'drag' ? 4 : 1;
+    const note = createNote(type, beat, x, held ? Number(entry.endBeat) : beat + 1); if (draft) { note.isFake = 1; note.alpha = 128; note.color = [255, 170, 70]; } added.push(note);
   }
   line.notes = [...(line.notes ?? []), ...added].sort((left, right) => beatValue(left.startTime) - beatValue(right.startTime));
   line.numOfNotes = line.notes.length;

@@ -852,7 +852,7 @@ async function persistVersionRepoId() {
   storagePanel.refresh().catch(() => {});
 }
 versionControl = new VersionControlPanel(element('#version-control-panel'), {
-  getChart: () => session.chart,
+  getChart: () => audioOnsets.chartWithoutDraft(session.chart),
   getAssets: () => assets,
   getFolders: () => assetFolders,
   getChartName: () => chartName,

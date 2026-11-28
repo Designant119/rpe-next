@@ -97,3 +97,23 @@ test('NoteForge 采音面板生成中显示取消按钮，点击走 onsets.cance
   onsets.busy = false; onsets.dispatchEvent(new Event('change'));
   assert.equal(cancelButtons().length, 0);
 });
+
+test('NoteForge 占比合计提示：超限显示“不能超过 100%”，浮点噪声下的 100% 仍显示合计 100%，未满显示自动补齐', context => {
+  const previous = { document: globalThis.document, Option: globalThis.Option };
+  globalThis.document = { createElement: tag => new FakeElement(tag) }; globalThis.Option = class extends FakeElement { constructor(text, value) { super('option'); this.text = text; this.value = value; } };
+  context.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+  const totalHint = ratios => {
+    const onsets = new EventTarget();
+    Object.assign(onsets, { options: { detector: 'noteforge', noteforgeLevel: 4, noteforgeSamples: 1, noteforgeMaxChord: 1, noteforgeRangeUnit: 'seconds', noteforgeStart: 0, noteforgeEnd: 0, minGap: .02, minConfidence: .35, noteforgeTapRatio: null, noteforgeHoldRatio: null, noteforgeFlickRatio: null, noteforgeDragRatio: null, ...ratios }, detector: {}, mapper: {}, configure() {}, getSession: () => null, cancel() {} });
+    const panel = new AudioOnsetsPanel(onsets, { original: {} }, () => {}), children = panel.host.children;
+    const index = children.findIndex(element => element.textContent === t('audio-noteforge.s6a9c2e4'));
+    assert.ok(index >= 0, '应渲染占比说明'); return children[index + 1].textContent;
+  };
+  assert.equal(totalHint({ noteforgeTapRatio: .5, noteforgeHoldRatio: .5, noteforgeFlickRatio: .3, noteforgeDragRatio: .3 }), t('audio-noteforge.s8a3d5c1'), '超限应提示不能超过 100%');
+  assert.equal(totalHint({ noteforgeTapRatio: .5, noteforgeHoldRatio: .5, noteforgeDragRatio: .001 }), t('audio-noteforge.s8a3d5c1'), '刚超 0.1% 也要提示');
+  // 0.2 + 0.4 + 0.3 + 0.1 的浮点合计是 1.0000000000000002，0.7 + 0.1 + 0.1 + 0.1 是 0.9999999999999999：都是合法的 100%，校验（> 1 + 1e-9）也接受，不能误报。
+  assert.equal(totalHint({ noteforgeTapRatio: .2, noteforgeHoldRatio: .4, noteforgeFlickRatio: .3, noteforgeDragRatio: .1 }), t('audio-noteforge.s4d9a1c7'), '浮点噪声略高于 1 的 100% 不应误报超限');
+  assert.equal(totalHint({ noteforgeTapRatio: .7, noteforgeHoldRatio: .1, noteforgeFlickRatio: .1, noteforgeDragRatio: .1 }), t('audio-noteforge.s4d9a1c7'), '浮点噪声略低于 1 的 100% 仍显示合计 100%');
+  assert.equal(totalHint({ noteforgeTapRatio: .5, noteforgeHoldRatio: .2 }), t('audio-noteforge.s7f2c4b9', { p0: 70, p1: 30 }), '未满 100% 显示自动补齐');
+  assert.equal(totalHint({}), t('audio-noteforge.s2c8e4a7'), '全空显示由 NoteForge 决定');
+});

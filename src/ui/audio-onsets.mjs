@@ -140,7 +140,8 @@ export class AudioOnsetsPanel {
       }
       const ratioValues = ['noteforgeTapRatio', 'noteforgeHoldRatio', 'noteforgeFlickRatio', 'noteforgeDragRatio'].map(name => onsets.options[name] == null ? null : Number(onsets.options[name])).filter(value => value != null);
       const ratioTotal = ratioValues.reduce((sum, value) => sum + value, 0);
-      const totalText = !ratioValues.length ? t('audio-noteforge.s2c8e4a7') : ratioTotal >= 1 - 1e-9 ? t('audio-noteforge.s4d9a1c7') : ratioTotal > 1 ? t('audio-noteforge.s8a3d5c1') : t('audio-noteforge.s7f2c4b9', { p0: Math.round(ratioTotal * 1000) / 10, p1: Math.round((1 - ratioTotal) * 1000) / 10 });
+      // 先判超限再判满额：>= 1 - 1e-9 排在前面会把超限也吞成“合计 100%”。两侧容差与校验（core/noteforge.mjs 的 > 1 + 1e-9）一致，浮点噪声下的 100% 不误报。
+      const totalText = !ratioValues.length ? t('audio-noteforge.s2c8e4a7') : ratioTotal > 1 + 1e-9 ? t('audio-noteforge.s8a3d5c1') : ratioTotal >= 1 - 1e-9 ? t('audio-noteforge.s4d9a1c7') : t('audio-noteforge.s7f2c4b9', { p0: Math.round(ratioTotal * 1000) / 10, p1: Math.round((1 - ratioTotal) * 1000) / 10 });
       this.host.append(node('p', t('audio-noteforge.s6a9c2e4'), 'hint'), node('p', totalText, 'hint'));
       const layoutLabel = node('label', t('audio-noteforge.s4a7c1e9'), 'field'), layoutBox = node('input'); layoutBox.type = 'checkbox'; layoutBox.checked = Boolean(onsets.options.layoutEnabled); layoutBox.disabled = onsets.busy || this.pending || this.configuring; layoutBox.setAttribute('aria-label', t('audio-noteforge.s4a7c1e9')); layoutBox.onchange = () => { try { this.setting('layoutEnabled', layoutBox.checked); } catch (error) { this.notify(error.message, 'error'); this.render(); } }; layoutLabel.append(layoutBox); this.host.append(layoutLabel);
       if (onsets.options.layoutEnabled) this.host.append(node('p', t('audio-noteforge.s7d1e4b9'), 'hint'));

@@ -18,7 +18,7 @@ function checkPaths(root, python) {
 }
 
 async function runNoteforge(payload, onProgress = () => {}) {
-  const { root, python, density, consensus, device, bytes, name, cacheRoot, placement } = payload;
+  const { root, python, density, consensus, device, bytes, name, cacheRoot } = payload;
   checkPaths(root, python);
   if (!bytes || bytes.byteLength > MAX_AUDIO) throw Error('音频过大或为空');
   const dir = await mkdtemp(join(tmpdir(), 'rpen-nf-'));
@@ -42,19 +42,7 @@ async function runNoteforge(payload, onProgress = () => {}) {
       child.on('error', error => { running.delete(key); rejectPromise(Error('起不来 Python：' + error.message)); });
       child.on('close', code => { running.delete(key); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
     });
-    if (placement) {
-      onProgress('placement3 正在分配 X');
-      await new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn(python, [join(__dirname, 'noteforge-place.py'), root, join(out, 'draft-events.json'), join(out, 'placed-events.json')], { cwd: root, windowsHide: true });
-        const key = (payload.id || String(child.pid)) + ':placement'; running.set(key, child);
-        let stderr = '';
-        child.stdout.on('data', chunk => onProgress(String(chunk).trim().slice(0, 300)));
-        child.stderr.on('data', chunk => { stderr += chunk; onProgress(String(chunk).trim().slice(-300)); });
-        child.on('error', error => { running.delete(key); rejectPromise(Error('起不来 placement3：' + error.message)); });
-        child.on('close', code => { running.delete(key); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'placement3 退出码 ' + code)); });
-      });
-    }
-    const file = await readFile(join(out, placement ? 'placed-events.json' : 'draft-events.json'), 'utf8');
+    const file = await readFile(join(out, 'draft-events.json'), 'utf8');
     const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
     if (!notes.length) throw Error('NoteForge 没有产出音符');
     return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };

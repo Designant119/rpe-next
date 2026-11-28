@@ -9,6 +9,7 @@ const { existsSync } = require('node:fs');
 
 const running = new Map();
 const MAX_AUDIO = 256 * 1024 * 1024;
+const stopped = () => Error('NoteForge 已停止');
 
 function checkPaths(root, python) {
   if (typeof root !== 'string' || !root || root.length > 400) throw Error('先填 NoteForge 目录（noteforge-infer 那一层）');
@@ -55,11 +56,14 @@ async function runNoteforge(payload, onProgress = () => {}) {
   const densityValue = Number(density), consensusValue = Number(consensus);
   if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw Error('NoteForge 密度无效');
   if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw Error('NoteForge 采样次数无效');
-  const dir = await mkdtemp(join(tmpdir(), 'rpen-nf-'));
-  const audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
-  const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
-  const features = join(cacheRoot || dir, 'noteforge-features', sha), out = join(dir, 'out');
+  // 先登记再建目录，closeAll() 才拦得住还没起子进程的任务；done 在临时目录删掉之后才结束。
+  const job = { dir: null, child: null, reject: null, stopped: false }, key = payload.id || 'nf' + Math.random().toString(16).slice(2);
+  job.exited = new Promise(resolve => { job.exit = resolve; }); job.done = new Promise(resolve => { job.finish = resolve; });
+  running.set(key, job);
   try {
+    const dir = job.dir = await mkdtemp(join(tmpdir(), 'rpen-nf-')), audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
+    const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+    const features = join(cacheRoot || dir, 'noteforge-features', sha), out = join(dir, 'out');
     await writeFile(audio, Buffer.from(bytes));
     const wanted = {};
     for (const name of ['hold', 'flick', 'drag']) if (style && style[name] != null) { const value = Number(style[name]); if (!Number.isFinite(value) || value < 0 || value > 1) throw Error('NoteForge 键型占比无效'); wanted[name] = value; }
@@ -68,21 +72,33 @@ async function runNoteforge(payload, onProgress = () => {}) {
     const timingParts = Array.isArray(timing) ? timing.filter(part => Number.isFinite(part?.start_ms) && Number.isFinite(part?.bpm) && part.bpm > 0).sort((a, b) => a.start_ms - b.start_ms) : [];
     const timingPath = timingParts.length ? join(dir, 'timing.json') : null;
     if (timingPath) await writeFile(timingPath, JSON.stringify(timingParts.map(part => [Math.round(part.start_ms * 1000), Math.round(60_000_000 / part.bpm), Number(part.meter) || 4])));
+    if (job.stopped) throw stopped();
     const args = noteforgeArgs({ audio, root, density: densityValue, consensus: consensusValue, device, style: wanted, curvePath, timingPath, featuresDir: features, outDir: out });
     const result = await new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn(python, args, { cwd: root, windowsHide: true });
-      const key = payload.id || String(child.pid); running.set(key, child);
+      const child = job.child = spawn(python, args, { cwd: root, windowsHide: true });
+      job.reject = rejectPromise;
       let stderr = '';
       child.stdout.on('data', chunk => onProgress(String(chunk).trim().slice(0, 300)));
       child.stderr.on('data', chunk => { stderr += chunk; onProgress(String(chunk).trim().slice(-300)); });
-      child.on('error', error => { running.delete(key); rejectPromise(Error('起不来 Python：' + error.message)); });
-      child.on('close', code => { running.delete(key); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
+      child.on('error', error => { job.exit(); rejectPromise(Error('起不来 Python：' + error.message)); });
+      child.on('close', code => { job.exit(); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
     });
     const file = await readFile(join(out, 'draft-events.json'), 'utf8');
     const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
     if (!notes.length) throw Error('NoteForge 没有产出音符');
     return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };
-  } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
+  } finally {
+    // 被 closeAll() 打断时等 Python 真的退出再删目录，否则 Windows 上文件还占着删不掉。
+    if (job.child) await job.exited;
+    running.delete(key); if (job.dir) await rm(job.dir, { recursive: true, force: true }).catch(() => {}); job.finish();
+  }
+}
+
+// 退出、刷新、渲染进程崩溃时调用：杀掉所有 Python，挂起的调用立刻失败，等各自的临时目录删掉才结束。
+async function closeAll() {
+  const jobs = [...running.values()]; running.clear();
+  for (const job of jobs) { job.stopped = true; job.reject?.(stopped()); job.child?.kill(); }
+  await Promise.all(jobs.map(job => job.done));
 }
 
 function locateRoot(home = homedir()) {
@@ -117,7 +133,7 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
   ipcMain.handle('rpen-noteforge-cancel', async (event, id) => {
     if (!permitted(event)) return { ok: false };
-    const child = running.get(id); if (child) child.kill(); return { ok: Boolean(child) };
+    const job = running.get(id); if (job?.child) job.child.kill(); return { ok: Boolean(job?.child) };
   });
   ipcMain.handle('rpen-noteforge-run', async (event, payload = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
@@ -126,4 +142,4 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow }) {
   });
 }
 
-module.exports = { installNoteforgeCli, runNoteforge, noteforgeArgs, locateRoot };
+module.exports = { installNoteforgeCli, runNoteforge, noteforgeArgs, locateRoot, closeAll };

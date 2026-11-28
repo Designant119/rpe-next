@@ -1,8 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 const require = createRequire(import.meta.url);
-const { noteforgeArgs } = require('../desktop/noteforge-cli.cjs');
+const { noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
+
+// 假的 NoteForge 目录和 Python：脚本只认 --audio 和 --out-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
+const nfDirs = async () => (await readdir(tmpdir())).filter(name => name.startsWith('rpen-nf-')).sort();
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+async function fixture(context, mode) {
+  const home = await mkdtemp(join(tmpdir(), 'rpe-nf-fixture-')); context.after(() => closeAll()); context.after(() => rm(home, { recursive: true, force: true }));
+  const root = join(home, 'noteforge-infer'); await mkdir(join(root, 'noteforge'), { recursive: true }); await mkdir(join(root, 'models', 'config'), { recursive: true });
+  for (const file of ['models/noteforge-r5.pt', 'models/config/r5-inference.json', 'models/mert2-source']) await writeFile(join(root, file), '');
+  await writeFile(join(home, 'events.json'), JSON.stringify({ events: [{ onset_us: 1000000, end_us: 1500000, type: 1 }], duration_us: 4000000, mode: 'phira' }));
+  const python = join(home, 'python');
+  await writeFile(python, '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --audio) audio="$2"; shift;; --out-dir) out="$2"; shift;; esac; shift; done\ntouch "$(dirname "$0")/started"\necho "pid=$$ audio=$audio"\n'
+    + (mode === 'ok' ? 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n' : 'exec sleep 600\n'));
+  await chmod(python, 0o755);
+  return { id: 'nf-test', root, python, density: 6.5, consensus: 8, device: 'auto', style: {}, timing: [], bytes: Buffer.alloc(100), name: 'chart.wav', started: join(home, 'started') };
+}
+// 进度回调里认出子进程 pid 和临时目录。
+const trace = begun => { const state = { pid: 0, dir: '' }; state.onProgress = value => { state.pid ||= Number(value.match(/pid=(\d+)/)?.[1]) || 0; state.dir ||= value.match(/audio=(\S+)/)?.[1] || ''; if (state.pid && state.dir) begun.resolve(); }; return state; };
 
 const base = {
   audio: '/tmp/a.wav',
@@ -31,4 +52,42 @@ test('桌面 NoteForge 带 Hold/Flick/Drag 占比时走密度曲线和风格带�
   assert.equal(args[args.indexOf('--drag-ratio') + 1], '0.2');
   assert.equal(args[args.indexOf('--timing-segments') + 1], '/tmp/timing.json');
   assert.ok(!args.includes('--tap-ratio'));
+});
+
+test('桌面 NoteForge closeAll 杀掉运行中的 Python，挂起的调用立即失败，临时目录随之删除', async context => {
+  const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
+  const failure = runNoteforge({ ...payload, id: 'nf-close' }, child.onProgress).catch(error => error);
+  await begun.promise; assert.ok(existsSync(child.dir));
+  await closeAll();
+  assert.match(String((await failure).message), /已停止/);
+  assert.equal(existsSync(child.dir), false);
+  assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+});
+
+test('桌面 NoteForge 子进程还没起就 closeAll：之后不再启动 Python，建好的临时目录也会删掉', async context => {
+  const payload = await fixture(context, 'hang'), before = await nfDirs();
+  const failure = runNoteforge({ ...payload, id: 'nf-early' }, () => {}).catch(error => error);
+  await closeAll();
+  assert.match(String((await failure).message), /已停止/);
+  assert.equal(existsSync(payload.started), false);
+  assert.deepEqual(await nfDirs(), before);
+});
+
+test('桌面 NoteForge 正常跑完返回音符并删除临时目录，之后再 closeAll 不会卡住', async context => {
+  const payload = await fixture(context, 'ok'), begun = deferred(), child = trace(begun);
+  const result = await runNoteforge({ ...payload, id: 'nf-ok' }, child.onProgress);
+  assert.deepEqual(result, { ok: true, notes: [{ time_ms: 1000, end_ms: 1500, type: 1 }], duration: 4000, mode: 'phira' });
+  assert.ok(child.dir); assert.equal(existsSync(child.dir), false);
+  await closeAll();
+});
+
+test('桌面 NoteForge 取消 IPC 仍按会话 id 杀掉运行中的 Python', async context => {
+  const payload = await fixture(context, 'hang'), handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }, event = { sender: contents, senderFrame: frame };
+  installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }) });
+  const begun = deferred(), child = trace(begun), cancel = () => handlers.get('rpen-noteforge-cancel')(event, 'nf-cancel');
+  const failure = runNoteforge({ ...payload, id: 'nf-cancel' }, child.onProgress).catch(error => error);
+  await begun.promise; assert.deepEqual(await cancel(), { ok: true });
+  assert.match(String((await failure).message), /退出码/);
+  assert.equal(existsSync(child.dir), false);
+  assert.deepEqual(await cancel(), { ok: false });
 });

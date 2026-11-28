@@ -29,10 +29,12 @@ else {
   const cancelAgentNetwork = require('./agent-network.cjs').installAgentNetwork({ ipcMain, net, origin, window: () => mainWindow });
   require('./agent-capture.cjs').installAgentCapture({ ipcMain, origin, window: () => mainWindow });
   require('./local-service.cjs').installLocalService({ ipcMain, origin, window: () => mainWindow });
-  require('./noteforge-cli.cjs').installNoteforgeCli({ ipcMain, origin, window: () => mainWindow });
+  const noteforgeCli = require('./noteforge-cli.cjs');
+  noteforgeCli.installNoteforgeCli({ ipcMain, origin, window: () => mainWindow });
   const endEditorCapture = require('./editor-capture.cjs').installEditorCapture({ ipcMain, origin, nativeImage, window: () => mainWindow });
   const stopPerformanceMonitor = require('./performance-monitor.cjs').installPerformanceMonitor({ app, ipcMain, origin, window: () => mainWindow });
   app.on('before-quit', cancelAgentNetwork);
+  app.on('before-quit', () => noteforgeCli.closeAll());
   let native, largePreview, closing = false, relocating = false;
   app.on('before-quit', event => {
     if (!native || closing) return;
@@ -230,7 +232,9 @@ else {
     mainWindow.webContents.on('did-start-loading', () => audioSeparation.close());
     mainWindow.webContents.on('did-start-loading', () => audioOnsets.close());
     mainWindow.webContents.on('did-start-loading', () => audioMapper.close());
+    mainWindow.webContents.on('did-start-loading', () => noteforgeCli.closeAll());
     mainWindow.webContents.on('render-process-gone', cancelAgentNetwork);
+    mainWindow.webContents.on('render-process-gone', () => noteforgeCli.closeAll());
     let preferenceFlush = false;
     mainWindow.on('close', event => {
       if (preferenceFlush || mainWindow.isDestroyed()) return;

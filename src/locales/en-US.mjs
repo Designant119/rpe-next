@@ -4304,7 +4304,7 @@ export default {
     'audio-noteforge.s7d1e4b9': "X comes from NoteForge's placement3 result; leave it off to spread chords by spacing.",
     'audio-noteforge.s4b7c2d9': "Invalid layout toggle value",
     'audio-noteforge.s7d4a2c9': "NoteForge did not return placement3 X values; check the local layout model",
-    'audio-noteforge.s8e2d6c1': "Auto-save writes only the clean chart and never the orange draft; keep or insert it as real notes, then save manually to store it.",
+    'audio-noteforge.s8e2d6c1': "RPE auto-save writes only notes placed by the charter, never NoteForge onset drafts. Clicking “Keep” writes them as real notes; manual save is equivalent to keeping NoteForge onsets as real notes.",
     'audio-noteforge.s6d9c2e7': "Add this page origin to NOTEFORGE_CORS_ORIGINS or the browser blocks it; local use needs no token.",
     'audio-noteforge.s1f7c3a8': "NoteForge · {p1} · level {p2}: {p0} candidates",
     'audio-noteforge.s4b8e1c6': "Start ({p0})",

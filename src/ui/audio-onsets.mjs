@@ -131,8 +131,10 @@ export class AudioOnsetsPanel {
   updateLineTarget() {
     if (!this.lineTarget) return;
     const session = this.onsets.getSession?.(), lines = session?.chart?.judgeLineList ?? [], index = this.targetLineIndex ?? session?.lineIndex ?? 0;
-    const locked = this.targetLineIndex != null ? t('audio-noteforge.s7e5b2c9') : '';
-    this.lineTarget.textContent = t('audio-noteforge.s6b4d2e8', { p0: String(index + 1), p1: lines[index]?.Name ?? 'Line ' + (index + 1) }) + locked;
+    const name = lines[index]?.Name, locked = this.targetLineIndex != null ? t('audio-noteforge.s7e5b2c9') : '';
+    let text = t('audio-noteforge.s8f2a6d1', { p0: String(index + 1), p1: String(lines.length) });
+    if (name && name !== 'Line ' + (index + 1)) text += ' · ' + name;
+    this.lineTarget.textContent = text + locked;
   }
   progress() { if (this.message) this.message.textContent = this.onsets.progress?.message ?? this.statusText ?? ''; }
 }

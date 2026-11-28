@@ -6,6 +6,8 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeUrl: 'http://127.0.0.1:8808',
   noteforgeLevel: 6.5,
   noteforgeSamples: 8,
+  noteforgeStart: 0,
+  noteforgeEnd: 0,
 });
 
 const noteTypes = new Set(['tap', 'hold', 'flick', 'drag']);
@@ -23,6 +25,8 @@ export function validateNoteforgeSettings(settings) {
   const url = normalizeNoteforgeUrl(settings.noteforgeUrl);
   if (!Number.isFinite(settings.noteforgeLevel) || settings.noteforgeLevel < .1 || settings.noteforgeLevel > 60) throw Error(t('audio-noteforge.s7c2f9e1'));
   if (!Number.isSafeInteger(settings.noteforgeSamples) || settings.noteforgeSamples < 1 || settings.noteforgeSamples > 16) throw Error(t('audio-noteforge.s9d0b4a6'));
+  for (const key of ['noteforgeStart', 'noteforgeEnd']) if (!Number.isFinite(settings[key]) || settings[key] < 0 || settings[key] > 36000) throw Error(t('audio-noteforge.s6c1e9a4'));
+  if (Number(settings.noteforgeEnd) > 0 && Number(settings.noteforgeEnd) <= Number(settings.noteforgeStart)) throw Error(t('audio-noteforge.s3f7b2d8'));
   return { ...settings, noteforgeUrl: url };
 }
 

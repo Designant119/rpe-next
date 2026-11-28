@@ -13,6 +13,30 @@ const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', abort, { once: true });
 });
 
+// 只跑一段时，把音频裁出来，省时间；笔记时间再整体加回去。
+function sliceBuffer(buffer, fromSeconds, toSeconds) {
+  const rate = buffer.sampleRate, total = buffer.length;
+  const start = Math.max(0, Math.min(total, Math.floor(fromSeconds * rate)));
+  const end = Math.max(start + 1, Math.min(total, Math.ceil(toSeconds * rate)));
+  const length = end - start;
+  const out = new AudioBuffer({ length, numberOfChannels: buffer.numberOfChannels, sampleRate: rate });
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) out.getChannelData(channel).set(buffer.getChannelData(channel).subarray(start, end));
+  return out;
+}
+
+// BPM 片段换成裁剪后音频自己的时钟。
+function sliceTiming(segments, offsetMs, lengthMs) {
+  if (!Array.isArray(segments) || !segments.length) return segments;
+  const out = []; let carry = null;
+  for (const segment of segments) {
+    if (segment.start_ms <= offsetMs) { carry = { ...segment, start_ms: 0 }; continue; }
+    if (lengthMs > 0 && segment.start_ms - offsetMs >= lengthMs) break;
+    out.push({ ...segment, start_ms: segment.start_ms - offsetMs });
+  }
+  if (carry) out.unshift(carry);
+  return out;
+}
+
 // NoteForge r5 走本机 HTTP 服务：上传音频 → 建草稿 → 轮询 → 取音符。
 // 服务端接口见 noteforge 仓库的 /v1/audio、/v1/drafts、/v1/drafts/{id}/events。
 export class LocalNoteforge {
@@ -36,8 +60,15 @@ export class LocalNoteforge {
 
   async analyze(buffer, options, signal, progress = () => {}) {
     checkAgentSignal(signal);
+    const full = Number(buffer.duration) || 0;
+    const from = Math.max(0, Number(options.startSeconds) || 0), to = Math.max(0, Number(options.endSeconds) || 0);
+    const windowed = from > .01 || (to > 0 && to < full - .01);
+    const audioBuffer = windowed ? sliceBuffer(buffer, from, to > from ? to : full) : buffer;
+    const offsetMs = windowed ? Math.round(from * 1000) : 0;
+    const lengthMs = windowed ? Math.round((Number(audioBuffer.duration) || 0) * 1000) : 0;
+
     progress({ stage: 'encoding', message: t('audio-noteforge.s7a3d8e4') });
-    const blob = await pcmWave(buffer, () => Boolean(signal?.aborted));
+    const blob = await pcmWave(audioBuffer, () => Boolean(signal?.aborted));
     if (!blob) throw Object.assign(Error(t('audio-noteforge.s2d7c9f3')), { name: 'AbortError' });
     checkAgentSignal(signal);
 
@@ -49,7 +80,7 @@ export class LocalNoteforge {
 
     progress({ stage: 'draft', message: t('audio-noteforge.s5b0d9e3') });
     const body = { audio_id: audio.audio_id, mode: 'phira', level: options.noteforgeLevel, samples: options.noteforgeSamples, aggregation: 'vote' };
-    if (Array.isArray(options.timing) && options.timing.length) body.timing = { segments: options.timing };
+    if (Array.isArray(options.timing) && options.timing.length) body.timing = { segments: windowed ? sliceTiming(options.timing, offsetMs, lengthMs) : options.timing };
     const draft = await this.request('/v1/drafts', options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, signal);
     if (!draft?.draft_id) throw Error(t('audio-noteforge.s1a7e5b9'));
     const draftId = draft.draft_id;
@@ -68,7 +99,8 @@ export class LocalNoteforge {
     progress({ stage: 'events', message: t('audio-noteforge.s4a9c2f7') });
     const events = await this.request(`/v1/drafts/${draftId}/events`, options, { method: 'GET' }, signal);
     if (!Array.isArray(events?.notes)) throw Error(t('audio-noteforge.s6e2d4b8'));
-    return { engine: 'noteforge', notes: events.notes, draftId, revision: events.revision, mode: events.mode, warnings: events.warnings ?? [], song: polled.song ?? null, used: polled.used ?? null, cacheHit: false };
+    const notes = offsetMs ? events.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : events.notes;
+    return { engine: 'noteforge', notes, window: windowed ? { startSeconds: from, endSeconds: from + Number(audioBuffer.duration) } : null, draftId, revision: events.revision, mode: events.mode, warnings: events.warnings ?? [], song: polled.song ?? null, used: polled.used ?? null, cacheHit: false };
   }
 
   describe(state) {

@@ -36,15 +36,17 @@ export class AudioOnsets extends EventTarget {
       validateNoteforgeSettings(settings);
       const timing = options.timing ?? this.getTiming?.(settings.sourceOffset ?? 0) ?? [];
       settings.timing = timing.map(entry => ({ start_ms: Number((entry.seconds * 1000).toFixed(3)), bpm: Number(entry.bpm), meter: 4 })).filter(entry => Number.isFinite(entry.start_ms) && entry.start_ms >= 0 && Number.isFinite(entry.bpm) && entry.bpm > 0);
-      // 整曲跑一次模型，作品是"整首草稿"，所以忽略面板传来的小窗口。
-      settings.startSeconds = 0; settings.endSeconds = Number(buffer.duration) || settings.endSeconds;
+      // 默认整曲；面板给了有效区间就只跑这一段，省时间。
+      const from = Math.max(0, Number(settings.noteforgeStart) || 0), to = Math.max(0, Number(settings.noteforgeEnd) || 0);
+      settings.startSeconds = 0; settings.endSeconds = Number(buffer.duration) || 0;
+      if (to > from) { settings.startSeconds = Math.min(from, settings.endSeconds - .5); settings.endSeconds = Math.min(to, settings.endSeconds); }
     }
     this.controller = new AbortController(); const controller = this.controller, cancel = () => controller.abort(); signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
     this.busy = true; this.progress = { message: t('audio-onsets.s8180288') }; this.changed();
     try {
       if (settings.detector === 'flux') return { ...await analyzeAgentAudio(buffer, { ...settings, signal: controller.signal }), detector: 'flux', threshold: settings.minConfidence, minGap: settings.minGap };
       let entries = this.cache.get(buffer); if (!entries) { entries = new Map(); this.cache.set(buffer, entries); }
-      const key = JSON.stringify([settings.detector, ...(settings.detector === 'noteforge' ? [] : [settings.startSeconds, settings.endSeconds]), ...(settings.detector === 'mapper' ? [settings.mapperModel, settings.mapperMode, settings.difficulty, settings.seed, settings.timing] : settings.detector === 'noteforge' ? [settings.noteforgeUrl, settings.noteforgeLevel, settings.noteforgeSamples, settings.timing, settings.minGap] : [])]); let raw = entries.get(key), cacheHit = Boolean(raw);
+      const key = JSON.stringify([settings.detector, ...(settings.detector === 'noteforge' ? [] : [settings.startSeconds, settings.endSeconds]), ...(settings.detector === 'mapper' ? [settings.mapperModel, settings.mapperMode, settings.difficulty, settings.seed, settings.timing] : settings.detector === 'noteforge' ? [settings.noteforgeUrl, settings.noteforgeLevel, settings.startSeconds, settings.endSeconds, settings.noteforgeSamples, settings.timing, settings.minGap] : [])]); let raw = entries.get(key), cacheHit = Boolean(raw);
       if (!raw) { raw = await (settings.detector === 'mapper' ? this.mapper : settings.detector === 'noteforge' ? this.noteforge : this.detector).analyze(buffer, settings, controller.signal, value => { this.progress = value; this.dispatchEvent(new Event('progress')); }); checkAgentSignal(controller.signal); entries.set(key, raw); if (entries.size > 6) entries.delete(entries.keys().next().value); cacheHit = raw.cacheHit === true; }
       checkAgentSignal(controller.signal);
       if (settings.detector === 'noteforge') {

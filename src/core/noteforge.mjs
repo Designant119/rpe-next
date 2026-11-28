@@ -6,6 +6,7 @@ export const NOTEFORGE_DEFAULTS = Object.freeze({
   noteforgeUrl: 'http://127.0.0.1:8808',
   noteforgeLevel: 6.5,
   noteforgeSamples: 8,
+  noteforgeMaxChord: 2,
   noteforgeStart: 0,
   noteforgeEnd: 0,
   noteforgeRoot: '',
@@ -33,6 +34,7 @@ export function validateNoteforgeSettings(settings) {
   if (typeof settings.noteforgeRoot !== 'string' || settings.noteforgeRoot.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
   if (typeof settings.noteforgePython !== 'string' || settings.noteforgePython.length > 400) throw Error(t('audio-noteforge.s9e4c1a7'));
   if (!['auto', 'cpu', 'cuda'].includes(settings.noteforgeDevice)) throw Error(t('audio-noteforge.s7b2d5f8'));
+  if (!Number.isInteger(Number(settings.noteforgeMaxChord)) || Number(settings.noteforgeMaxChord) < 1 || Number(settings.noteforgeMaxChord) > 8) throw Error(t('audio-noteforge.s8f3a6c2'));
   return { ...settings, noteforgeUrl: url };
 }
 

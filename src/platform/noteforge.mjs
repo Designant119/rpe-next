@@ -37,6 +37,17 @@ function sliceTiming(segments, offsetMs, lengthMs) {
   return out;
 }
 
+// 同一时刻的落点超过上限就丢掉后面的。
+function capChords(notes, cap) {
+  const limit = Math.floor(Number(cap));
+  if (!Number.isFinite(limit) || limit < 1 || limit >= 16) return notes;
+  const groups = new Map(), order = [];
+  for (const note of notes) { const key = Math.round(Number(note.time_ms) || 0); if (!groups.has(key)) { groups.set(key, []); order.push(key); } groups.get(key).push(note); }
+  const out = [];
+  for (const key of order) out.push(...groups.get(key).slice(0, limit));
+  return out;
+}
+
 // NoteForge r5 走本机 HTTP 服务：上传音频 → 建草稿 → 轮询 → 取音符。
 // 服务端接口见 noteforge 仓库的 /v1/audio、/v1/drafts、/v1/drafts/{id}/events。
 export class LocalNoteforge {
@@ -98,7 +109,7 @@ export class LocalNoteforge {
         progress({ stage: 'running', message: t('audio-noteforge.s3c7a1f4') });
         const result = await cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', bytes: await blob.arrayBuffer(), name: 'chart.wav' });
         if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
-        const notes = offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes;
+        const notes = capChords(offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes, options.noteforgeMaxChord);
         return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };
       } finally { off?.(); }
     }
@@ -129,7 +140,7 @@ export class LocalNoteforge {
     progress({ stage: 'events', message: t('audio-noteforge.s4a9c2f7') });
     const events = await this.request(`/v1/drafts/${draftId}/events`, options, { method: 'GET' }, signal);
     if (!Array.isArray(events?.notes)) throw Error(t('audio-noteforge.s6e2d4b8'));
-    const notes = offsetMs ? events.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : events.notes;
+    const notes = capChords(offsetMs ? events.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : events.notes, options.noteforgeMaxChord);
     return { engine: 'noteforge', notes, window: windowed ? { startSeconds: from, endSeconds: from + Number(audioBuffer.duration) } : null, draftId, revision: events.revision, mode: events.mode, warnings: events.warnings ?? [], song: polled.song ?? null, used: polled.used ?? null, cacheHit: false };
   }
 

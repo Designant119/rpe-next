@@ -71,20 +71,21 @@ export class AudioOnsets extends EventTarget {
     finally { this.progress = null; this.changed(); }
   }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
-  applyPeaks(peaks, { positionX = 0, xs } = {}) {
+  applyPeaks(peaks, { positionX = 0, xs, lineIndex } = {}) {
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
-    const chart = session.chart, line = chart.judgeLineList[session.lineIndex]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
+    const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;
+    const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
     if (!Array.isArray(peaks) || !peaks.length) throw Error(t('audio-noteforge.s7b3c9e2'));
     const tempo = new TempoMap(chart.BPMList), offset = Number(chart.META?.offset ?? 0) / 1000, factor = line.bpmfactor ?? 1;
     if (Array.isArray(xs) && xs.length) {
       const entries = peaks.map((peak, index) => ({ beat: tempo.beat(peak.seconds - offset, factor), x: xs[index] ?? positionX }));
-      const placed = placeLayoutNotes(chart, session.lineIndex, entries);
+      const placed = placeLayoutNotes(chart, target, entries);
       if (!placed.count) throw Error(t('audio-noteforge.s7b3c9e2'));
       session.commit(t('audio-layout.s9b4e7c2'), placed.chart);
       return { added: placed.count, skipped: entries.length - placed.count, candidates: entries.length };
     }
     const beats = peaks.map(peak => tempo.beat(peak.seconds - offset, factor));
-    const result = agentTapNotes(chart, session.lineIndex, beats, positionX);
+    const result = agentTapNotes(chart, target, beats, positionX);
     if (!result.count) throw Error(t('audio-noteforge.s7b3c9e2'));
     session.commit(t('audio-noteforge.s4d8a1c5'), result.chart);
     return { added: result.count, skipped: beats.length - result.count, candidates: beats.length };

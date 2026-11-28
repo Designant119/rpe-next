@@ -101,8 +101,7 @@ export class AudioOnsets extends EventTarget {
     if (chords.length) {
       const entries = peaks.map(peak => {
         const group = groups.get(Number(peak.seconds).toFixed(6)), slot = group.indexOf(peak), spread = positionX + (slot - (group.length - 1) / 2) * 120;
-        const xs = new Set(group.map(item => Number.isFinite(Number(item.x)) ? Number(item.x) : null).filter(value => value !== null));
-        const x = group.length > 1 && xs.size <= 1 ? spread : Number.isFinite(Number(peak.x)) ? Number(peak.x) : spread;
+        const x = group.length > 1 ? spread : positionX;
         return { beat: tempo.beat(peak.seconds - offset, factor), x: Math.max(-675, Math.min(675, x)) };
       });
       const placed = placeLayoutNotes(chart, target, entries, draft);

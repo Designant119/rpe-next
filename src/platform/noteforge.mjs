@@ -131,7 +131,8 @@ export class LocalNoteforge {
         const bytes = await blob.arrayBuffer();
         const timing = windowed ? sliceTiming(options.timing, offsetMs, lengthMs) : (Array.isArray(options.timing) ? options.timing : []);
         const result = await runCli(() => cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', style, timing, bytes, name: 'chart.wav' }), { signal, cancel: () => globalThis.rpenNoteforge.cancel(id).catch(() => {}), timeoutMs: MAX_WAIT });
-        if (!result?.ok) throw Error(result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
+        // 主进程的 message 是硬编码中文；清理缓存期间的拒绝带稳定 code，这里换成当前语言的文案。
+        if (!result?.ok) throw Error(result?.code === 'cache-cleaning' ? t('audio-noteforge.s1fae47b9') : result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
         const notes = capChords(offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes, options.noteforgeMaxChord);
         return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };
       } finally { off?.(); }

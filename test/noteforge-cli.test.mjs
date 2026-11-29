@@ -177,9 +177,56 @@ test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后
   assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0, path: cacheRoot });
   assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 0, files: 0 }, '没有缓存时清理也成功');
   assert.deepEqual(await cache({ action: 'drop' }), { ok: false, message: '不支持的缓存操作' });
+  // 普通清理（真实统计）结束后生成恢复，不会一直被“正在清理”挡住。
+  const ok = await fixture(context, 'ok');
+  assert.equal((await runNoteforge({ ...ok, id: 'nf-after-clear' }, () => {})).ok, true, '清理结束后生成恢复');
   // preload 桥与主进程的契约：通道名一致，并以 { action } 发送（handler 按对象解构，直接发字符串会拿到 undefined）。
   const preload = await readFile(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
   assert.match(preload, /ipcRenderer\.invoke\('rpen-noteforge-cache', \{ action \}\)/); assert.ok(handlers.has('rpen-noteforge-cache'));
+});
+
+// 带可控统计的缓存 IPC：每次统计占用都卡在测试手里，由测试决定何时结束、报多少占用。大缓存的统计要几秒，这里把这段时间无限拉长。
+async function heldCache(context) {
+  const home = await mkdtemp(join(tmpdir(), 'rpe-nf-cache-')), measures = [], clears = [];
+  // 断言失败时也要把卡住的统计放行、等清理收尾：否则模块级的清理计数回不到 0，后面的用例全被“正在清理”拒掉。
+  context.after(async () => { for (const wait of measures) wait.resolve({ bytes: 0, files: 0 }); await Promise.allSettled(clears); });
+  context.after(() => rm(home, { recursive: true, force: true }));
+  // contents.send：恢复阶段经 IPC 跑一次成功生成，进度回调要往窗口发。
+  const cacheRoot = join(home, 'noteforge-cache'), handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame, send() {} }, event = { sender: contents, senderFrame: frame };
+  installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }), cacheRoot, measure: () => { const wait = deferred(); measures.push(wait); return wait.promise; } });
+  await mkdir(join(cacheRoot, 'noteforge-features', 'abc'), { recursive: true }); await writeFile(join(cacheRoot, 'noteforge-features', 'abc', 'features.npz'), Buffer.alloc(1024));
+  const payload = await fixture(context, 'ok'), before = await nfDirs();
+  const cache = request => { const pending = handlers.get('rpen-noteforge-cache')(event, request); if (request?.action === 'clear') clears.push(pending); return pending; };
+  return { cacheRoot, payload, measures, before, cache, run: id => handlers.get('rpen-noteforge-run')(event, { ...payload, id }) };
+}
+const cleaning = { ok: false, message: 'NoteForge 特征缓存正在清理，清理结束后再预览或生成', code: 'cache-cleaning' };
+
+test('NoteForge 清理缓存与生成互斥：统计占用期间起生成直接被拒（带 code、不起 Python、不建临时目录），清理结束后恢复', async context => {
+  const { cacheRoot, payload, measures, before, cache, run } = await heldCache(context);
+  const clearing = cache({ action: 'clear' });
+  assert.equal(measures.length, 1, '清理已进入统计占用');
+  // 修复前 cleaningCache 要等统计完才置上：这期间起的生成两道检查都能过，Python 往正在删的缓存目录里写特征。
+  assert.deepEqual(await run('nf-during-clear'), cleaning, '经 IPC 的失败带 code，渲染层据此本地化');
+  await assert.rejects(runNoteforge({ ...payload, id: 'nf-during-clear-2' }, () => {}), { message: cleaning.message, code: 'cache-cleaning' });
+  assert.equal(existsSync(payload.started), false, 'Python 没有被启动'); assert.deepEqual(await nfDirs(), before, '被拒的生成不建临时目录');
+  assert.ok(existsSync(cacheRoot), '清理还卡在统计，缓存目录还在');
+  measures[0].resolve({ bytes: 1024, files: 1 });
+  assert.deepEqual(await clearing, { ok: true, bytes: 1024, files: 1 }); assert.equal(existsSync(cacheRoot), false);
+  assert.equal((await run('nf-after-clear')).ok, true, '清理结束后生成恢复');
+});
+
+test('NoteForge 两次并发清理：先结束的那次不能提前放行生成，两次都结束后才恢复', async context => {
+  const { cacheRoot, payload, measures, before, cache, run } = await heldCache(context);
+  const first = cache({ action: 'clear' }), second = cache({ action: 'clear' });
+  assert.equal(measures.length, 2, '两次清理都进入统计');
+  measures[0].resolve({ bytes: 1024, files: 1 });
+  assert.deepEqual(await first, { ok: true, bytes: 1024, files: 1 }, '第一次清理完成'); assert.equal(existsSync(cacheRoot), false);
+  // 修复前是布尔标志：第一次的 finally 把它复位，而第二次还在统计，这时起的生成就能过。
+  assert.deepEqual(await run('nf-between-clears'), cleaning, '第二次清理还在进行：生成照样被拒');
+  assert.equal(existsSync(payload.started), false, 'Python 没有被启动'); assert.deepEqual(await nfDirs(), before, '被拒的生成不建临时目录');
+  measures[1].resolve({ bytes: 0, files: 0 });
+  assert.deepEqual(await second, { ok: true, bytes: 0, files: 0 }, '目录已被第一次删掉，第二次清理照样成功');
+  assert.equal((await run('nf-after-clears')).ok, true, '两次都结束后生成恢复');
 });
 
 test('桌面 NoteForge 本次新建的特征目录在没跑成时删掉：Python 非零退出、运行中被取消、closeAll、退出码 0 却没产物', async context => {

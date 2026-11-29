@@ -10,7 +10,8 @@ const { existsSync } = require('node:fs');
 const running = new Map();
 const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
 const stopped = () => Error('NoteForge 已停止');
-let cleaningCache = false;
+// 进行中的清理数：并发的两次清理里先结束的那个不能提前复位，所以用计数不用布尔。
+let cleaningCache = 0;
 
 // 特征缓存（noteforge-cache/noteforge-features/<音频哈希+模型身份>）只增不减：按文件累加占用，符号链接不计。
 async function measureCache(root) {
@@ -81,8 +82,8 @@ function noteforgeArgs({ audio, root, density, consensus, device, style, curvePa
 async function runNoteforge(payload, onProgress = () => {}) {
   const { root, python, density, consensus, device, style, timing, bytes, name, cacheRoot } = payload;
   checkPaths(root, python);
-  // 清理缓存的 rm 进行到一半时不能再起新任务：Python 会往正在删除的目录里写特征。
-  if (cleaningCache) throw Error('NoteForge 特征缓存正在清理，稍后再试');
+  // 清理缓存的 rm 进行到一半时不能再起新任务：Python 会往正在删除的目录里写特征。带 code，渲染层据此本地化。
+  if (cleaningCache) throw Object.assign(Error('NoteForge 特征缓存正在清理，清理结束后再预览或生成'), { code: 'cache-cleaning' });
   if (!bytes || bytes.byteLength > MAX_AUDIO) throw Error('音频过大或为空');
   const densityValue = Number(density), consensusValue = Number(consensus);
   if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw Error('NoteForge 密度无效');
@@ -156,10 +157,10 @@ function locateRoot(home = homedir()) {
   return null;
 }
 
-function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot }) {
+function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot, measure = measureCache }) {
   const permitted = event => event.sender === getWindow()?.webContents && event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith(origin + '/');
   const send = value => { const win = getWindow(); if (win && !win.isDestroyed()) win.webContents.send('rpen-noteforge-progress', value); };
-  // 特征缓存默认放在 userData/noteforge-cache；测试可以传入临时目录。
+  // 特征缓存默认放在 userData/noteforge-cache；测试可以传入临时目录，也可以把统计占用换成可控的慢版本。
   const cacheAt = () => cacheRoot ?? join(require('electron').app.getPath('userData'), 'noteforge-cache');
   ipcMain.handle('rpen-noteforge-locate', async event => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
@@ -189,20 +190,27 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot }) 
   ipcMain.handle('rpen-noteforge-run', async (event, payload = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
     try { return await runNoteforge({ ...payload, cacheRoot: cacheAt() }, value => send({ id: payload.id, message: value })); }
-    catch (error) { return { ok: false, message: String(error?.message ?? error) }; }
+    // 失败结果带上 code（如 cache-cleaning）：渲染层按它挑本地化文案，message 只是回退。
+    catch (error) { return { ok: false, message: String(error?.message ?? error), ...(error?.code ? { code: error.code } : {}) }; }
   });
   // status 只统计占用；clear 整目录删掉。生成中拒绝清理：Python 正往缓存里写。
   ipcMain.handle('rpen-noteforge-cache', async (event, { action } = {}) => {
     if (!permitted(event)) return { ok: false, message: '请求来源无效' };
     const root = cacheAt();
     try {
-      if (action === 'status') return { ok: true, ...await measureCache(root) };
+      if (action === 'status') return { ok: true, ...await measure(root) };
       if (action !== 'clear') return { ok: false, message: '不支持的缓存操作' };
       if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' };
-      const { bytes, files } = await measureCache(root);
-      cleaningCache = true;
-      try { await rm(root, { recursive: true, force: true }); } finally { cleaningCache = false; }
-      return { ok: true, bytes, files };
+      // 确认没有生成任务后立刻登记清理，不等统计占用：大缓存的统计要几秒，这期间点“预览”会起 Python 往正在删的目录里写特征。
+      // runNoteforge 查 cleaningCache 和登记进 running 之间没有 await，所以过了这一行再起的任务一定被它拒掉。
+      cleaningCache++;
+      try {
+        const { bytes, files } = await measure(root);
+        // 统计让出过事件循环：删之前再确认一次没有生成任务。
+        if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' };
+        await rm(root, { recursive: true, force: true });
+        return { ok: true, bytes, files };
+      } finally { cleaningCache--; }
     } catch (error) { return { ok: false, message: String(error?.message ?? error) }; }
   });
 }

@@ -11,7 +11,7 @@ const preferenceKey = 'rpe-next-audio-onsets-v1';
 
 export class AudioOnsetsPanel {
   constructor(onsets, sources, notify) {
-    this.onsets = onsets; this.sources = sources; this.notify = notify; this.host = node('div', '', 'audio-onsets-panel'); this.positionX = 0; this.pending = false;
+    this.onsets = onsets; this.sources = sources; this.notify = notify; this.host = node('div', '', 'audio-onsets-panel'); this.positionX = 0; this.pending = false; this.cleaningCache = false;
     try { const options = JSON.parse(localPreferences.getItem(preferenceKey) ?? '{}'); if (options.detector === 'mapper' && !onsets.mapper.bridge || options.detector === 'ddc' && !onsets.detector.bridge) options.detector = 'flux'; onsets.configure(options); } catch {}
     onsets.addEventListener('change', () => this.render()); onsets.addEventListener('progress', () => this.progress());
     const liveSession = onsets.getSession?.(); liveSession?.addEventListener?.('change', () => this.updateLineTarget());
@@ -116,10 +116,14 @@ export class AudioOnsetsPanel {
     this.refreshCacheUsage();
     const row = node('div', '', 'audio-source-actions'), clear = this.button(t('audio-noteforge.s40e95c2'), async () => {
       if (!confirm(t('audio-noteforge.s0d84d80'))) return;
-      const result = await globalThis.rpenNoteforge.cache('clear'); if (!result?.ok) throw Error(result?.message ?? '');
-      this.cacheBytes = 0; this.statusText = t('audio-noteforge.saddeb9b', { p0: (result.bytes / 1024 ** 2).toFixed(1) });
+      // 清理是异步的（统计占用加整目录删除）：期间“预览/生成”会被主进程拒掉，这里同步禁用，结束再恢复。
+      this.cleaningCache = true; this.render();
+      try {
+        const result = await globalThis.rpenNoteforge.cache('clear'); if (!result?.ok) throw Error(result?.message ?? '');
+        this.cacheBytes = 0; this.statusText = t('audio-noteforge.saddeb9b', { p0: (result.bytes / 1024 ** 2).toFixed(1) });
+      } finally { this.cleaningCache = false; this.render(); }
     });
-    clear.disabled = this.onsets.busy || this.pending || this.configuring || !this.cacheBytes;
+    clear.disabled = this.onsets.busy || this.pending || this.configuring || this.cleaningCache || !this.cacheBytes;
     row.append(clear);
     const pathHint = this.cachePath ? node('p', t('audio-noteforge.s3e9c1f2', { p0: this.cachePath }), 'hint') : null;
     const usageHint = node('p', this.cacheBytes == null ? '' : t('audio-noteforge.se9eec1d', { p0: (this.cacheBytes / 1024 ** 2).toFixed(1) }), 'hint');
@@ -223,7 +227,8 @@ export class AudioOnsetsPanel {
       const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
       this.statusText = t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped });
     });
-    insert.disabled = onsets.busy || this.pending || this.configuring || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
+    // 清理特征缓存期间预览/落谱按钮禁用（主进程同样会拒）；同一个按钮充当“保留草稿”时不碰缓存，不受影响。
+    insert.disabled = onsets.busy || this.pending || this.configuring || (isNoteforge && this.cleaningCache && !draft) || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
     if (isNoteforge) {
       const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); if (onsets.busy || this.pending) actionRow.append(this.button(t('audio-onsets.sed40b99'), () => this.cancel())); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
       if (draft) {

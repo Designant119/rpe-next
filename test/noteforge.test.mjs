@@ -4,7 +4,7 @@ import { getEventListeners } from 'node:events';
 import { LocalNoteforge } from '../src/platform/noteforge.mjs';
 import { AudioOnsetsPanel } from '../src/ui/audio-onsets.mjs';
 import { EditorSession } from '../src/application/session.mjs';
-import { t } from '../src/i18n.mjs';
+import { message, setLocale, t } from '../src/i18n.mjs';
 
 const buffer = (seconds = 1) => { const length = Math.round(seconds * 8000), data = new Float32Array(length); return { duration: seconds, length, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => data }; };
 const options = { noteforgeLevel: 4, noteforgeSamples: 1, timing: [] };
@@ -239,4 +239,49 @@ test('NoteForge 特征缓存清理：取消确认不动缓存；主进程拒绝�
   confirmed = true; await clear().onclick();
   assert.deepEqual(calls, ['status', 'clear']); assert.deepEqual(notices, [['NoteForge 正在生成，结束后再清理缓存', 'error']]);
   assert.ok(elements(panel.host).map(element => element.textContent).includes(t('audio-noteforge.se9eec1d', { p0: '3.5' })), '清理失败占用保持原值');
+});
+
+test('桌面 NoteForge 清理特征缓存期间生成被拒：主进程带 code 的失败换成当前语言的文案，没有 code 的失败仍原样透出 message', async context => {
+  const key = 'audio-noteforge.s1fae47b9';
+  // 中英双语都有这条文案，不是回退出来的裸键。
+  assert.match(message('zh-CN', key), /正在清理/); assert.match(message('en-US', key), /being cleared/i);
+  context.after(() => setLocale('zh-CN')); setLocale('zh-CN');
+  let result = { ok: false, message: 'NoteForge 特征缓存正在清理，清理结束后再预览或生成', code: 'cache-cleaning' };
+  const calls = bridge(context, async () => result), controller = new AbortController(), analyze = () => new LocalNoteforge().analyze(buffer(), options, controller.signal);
+  await assert.rejects(analyze(), { message: message('zh-CN', key) });
+  setLocale('en-US');
+  await assert.rejects(analyze(), { message: message('en-US', key) }, '切换语言后是英文文案');
+  // 其他失败（没有 code）照旧透出主进程的 message；被拒的请求不误发 cancel。
+  result = { ok: false, message: 'boom' }; setLocale('zh-CN');
+  await assert.rejects(analyze(), { message: 'boom' }); assert.deepEqual(calls.cancel, []);
+});
+
+test('NoteForge 面板清理特征缓存期间“预览/生成”和清理按钮禁用，清理结束或被拒后恢复；同一按钮充当“保留草稿”时不碰缓存，不禁用', async context => {
+  fakeDom(context);
+  const previousConfirm = globalThis.confirm; globalThis.confirm = () => true; context.after(() => { if (previousConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = previousConfirm; });
+  // 桥上的 clear 由测试决定何时结束、怎么结束。
+  const calls = []; let finishClear;
+  globalThis.rpenNoteforge = { run() {}, cache: action => { calls.push(action); return action === 'status' ? Promise.resolve({ ok: true, bytes: 3.5 * 1024 ** 2, files: 2 }) : new Promise(resolve => { finishClear = resolve; }); } };
+  context.after(() => { delete globalThis.rpenNoteforge; });
+  const stuck = stuckSources(), onsets = stubOnsets(), notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  const preview = () => buttonsWith(panel, t('audio-noteforge.s7c1e9a4'))[0], clear = () => buttonsWith(panel, t('audio-noteforge.s40e95c2'))[0];
+  await settle(); assert.equal(clear().disabled, false); assert.equal(preview().disabled, false);
+  // 修复前清理是异步的：期间“预览”照常可点，而主进程要到统计完占用才置 cleaningCache，点下去的生成两道检查都能过。
+  const clearing = clear().onclick();
+  assert.deepEqual(calls, ['status', 'clear']); assert.equal(panel.cleaningCache, true);
+  assert.equal(preview().disabled, true, '清理期间预览/生成禁用'); assert.equal(clear().disabled, true, '清理期间清理按钮禁用');
+  onsets.dispatchEvent(new Event('change')); assert.equal(preview().disabled, true, '清理期间因别的原因重绘，按钮照样禁用');
+  assert.equal(stuck.pending.length, 0, '清理期间没有起采音');
+  // 主进程拒绝（如正在生成）：状态复位，两个按钮恢复。
+  finishClear({ ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' }); await clearing;
+  assert.equal(panel.cleaningCache, false); assert.equal(preview().disabled, false, '清理结束后预览恢复'); assert.equal(clear().disabled, false, '清理被拒：占用还在，清理按钮恢复');
+  assert.deepEqual(notices, [['NoteForge 正在生成，结束后再清理缓存', 'error']]);
+  // 有草稿时同一个按钮是“保留草稿”：不碰特征缓存，清理期间照常可点。
+  onsets.draft = { notes: [] }; panel.render();
+  const keep = () => buttonsWith(panel, t('audio-noteforge.s9b3d1c7'))[0]; assert.ok(keep(), '有草稿时按钮是“保留”');
+  const again = clear().onclick();
+  assert.equal(keep().disabled, false, '清理期间保留草稿不禁用'); assert.equal(clear().disabled, true);
+  finishClear({ ok: true, bytes: 3.5 * 1024 ** 2, files: 2 }); await again;
+  assert.equal(panel.cleaningCache, false); assert.equal(keep().disabled, false); assert.equal(clear().disabled, true, '缓存已清空：清理按钮按既有规则禁用');
+  assert.equal(panel.statusText, t('audio-noteforge.saddeb9b', { p0: '3.5' })); assert.equal(notices.length, 1);
 });

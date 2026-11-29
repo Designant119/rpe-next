@@ -26,7 +26,7 @@ import { PreviewLinePicker } from './preview-line-picker.mjs';
 import { DirectPlacement } from './direct-placement.mjs';
 import { QuickCurve } from './quick-curve.mjs';
 import { renderProperties, disposeNoteProperties } from './inspector.mjs';
-import { showDialog, editJson, choose, confirmAction, dialogOpen } from './dialog.mjs';
+import { showDialog, editJson, choose, confirmChoice, confirmAction, dialogOpen } from './dialog.mjs';
 import { migratePreferences, shortcutAction, shortcutReleased, shortcutMatches, DEFAULT_HOTKEYS } from '../core/preferences.mjs';
 import { directoryEntries, uploadedEntries, scanMigration } from '../platform/migration.mjs';
 import { readProject, readPreferences, storePreferences, storeProject, readClipboardHistory, storeClipboardHistory, subscribeLibrary } from '../platform/library.mjs';
@@ -353,6 +353,8 @@ element('#spatial-tool').onclick = () => spatialTool.open();
 speedCurve = new SpeedCurvePanel(() => ({ session, timeline, preferences, editorPreferences }), { invalidate, pause: () => playback.pause() });
 const audioAnalysis = new AudioAnalysis(element('#audio-analysis-overlay'), () => timeline, () => audio, () => { persistEditor(); invalidate(); });
 const audioSources = new AudioSources(() => audio), audioOnsets = new AudioOnsets({ getTiming: sourceOffset => mapperTiming(session.chart, sourceOffset), getSession: () => session, getGrid: () => ({ division: timeline.division }) }); audioAnalysis.attachSources(audioSources, notify, audioOnsets);
+// 采音面板挂在音源面板下：换谱前要问它是否还在解析/分析（见 confirmOnsetsSwitch）。
+const audioOnsetsPanel = audioAnalysis.sourcePanel.onsetPanel;
 audioAnalysis.requestFrame = () => invalidate();
 let noteHoverTimer = null;
 let noteHoverKey = null;
@@ -1308,6 +1310,8 @@ function renderSession() {
 session.addEventListener('change', renderSession);
 
 function replaceChart(chart, name, nextAssets = new Map(), nextFolders = [], options = {}) {
+  // 未经确认的换谱（联机广播、mod API）在这里兜底：解析阶段的 controller 和核心分析一起停，旧流程作废后安静退出（见 AudioOnsetsPanel.interrupt）。
+  audioOnsetsPanel.interrupt();
   audioOnsets.resetForChart();
   checkpointEditTime();
   guideTool.clear();
@@ -1406,8 +1410,10 @@ function guardReplace(action) {
     closingLargeChart = previous.close({ discard: true });
     closingLargeChart.then(action).catch(reportError);
   };
-  if (hasDocument && (session.history.dirty || assetDirty)) confirmAction(t('app.s13472be'), proceed);
-  else proceed();
+  // 采音进行中时换谱会取消这轮分析：放在未保存确认之后问，用户选“留在当前谱面”就什么都不动。
+  const switchChart = () => confirmOnsetsSwitch().then(go => { if (go) proceed(); });
+  if (hasDocument && (session.history.dirty || assetDirty)) confirmAction(t('app.s13472be'), switchChart);
+  else switchChart();
 }
 
 async function loadCandidate(candidate, nextAssets, options = {}) {
@@ -1432,11 +1438,12 @@ async function loadCandidate(candidate, nextAssets, options = {}) {
 
 function loadVersionSnapshot(snapshot, { force = false } = {}) {
   const project = libraryProject;
-  const run = () => loadCandidate(
+  // 采音进行中时先确认：force 只跳过未保存确认，不跳过这个。留在当前谱面就什么都不载入。
+  const run = () => confirmOnsetsSwitch().then(go => go && loadCandidate(
     { chart: snapshot.chart, name: snapshot.chartName ?? chartName, project },
     snapshot.assets,
     { preserveRepoId: true, folders: snapshot.folders, dirty: true }
-  );
+  ));
   if (force || !hasDocument || (!session.history.dirty && !assetDirty)) return run();
   return new Promise((resolve, reject) => {
     showDialog(t('app.s13472be'), t('app.s47a52ce'));
@@ -1448,6 +1455,13 @@ function loadVersionSnapshot(snapshot, { force = false } = {}) {
     modal.addEventListener('close', () => { if (!done) { done = true; resolve(); } }, { once: true });
     apply.onclick = () => { done = true; modal.close(); run().then(resolve, reject); };
   });
+}
+
+// 换谱前的采音确认（guardReplace、loadVersionSnapshot）：采音正在解析或分析时弹框，选“继续切换”先停掉这轮采音（解析和分析的 controller 都停，
+// 旧流程作废后不再落草稿、不报错，见 AudioOnsetsPanel.interrupt）再放行；留在当前谱面返回 false，什么都不动。没在跑时不弹框，直接放行。
+function confirmOnsetsSwitch() {
+  if (!audioOnsetsPanel.busy) return Promise.resolve(true);
+  return confirmChoice(t('app.sce0b073'), t('app.s38db641'), t('app.sd5a9258'), t('app.seeaac44')).then(go => { if (go) audioOnsetsPanel.interrupt(); return go; });
 }
 
 async function loadMusic(bytes, name, updateMetadata = true, recordHistory = true) {

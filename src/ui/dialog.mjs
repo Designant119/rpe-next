@@ -59,6 +59,26 @@ export function choose(title, description, entries, label, onChoose) {
   }
 }
 
+// 两个明确选项的确认：按钮同 choose，结果 resolve 成布尔——选 yes 返回 true，选 no、点 ×、按 Esc 关闭都返回 false。
+export function confirmChoice(title, description, yes, no) {
+  showDialog(title, description);
+  return new Promise(resolve => {
+    let decided = false;
+    // 上一个对话框刚关、这一个紧接着开时（confirmAction 的按钮里直接开下一个），上一个的 close 事件排队到现在才到：
+    // 对话框还开着就不是这次关闭，不认。
+    const closed = () => { if (modal.open) return; modal.removeEventListener('close', closed); if (!decided) { decided = true; resolve(false); } };
+    modal.addEventListener('close', closed);
+    for (const [value, text] of [[true, yes], [false, no]]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'choice';
+      button.textContent = text;
+      button.onclick = () => { decided = true; modal.close(); resolve(value); };
+      content.append(button);
+    }
+  });
+}
+
 export function confirmAction(title, action) {
   showDialog(title, t('dialog.s47a52ce'));
   apply.hidden = false;

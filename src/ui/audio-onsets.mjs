@@ -62,6 +62,15 @@ export class AudioOnsetsPanel {
     controller.abort(); this.resolving = null; this.pending = false;
     this.statusText = t(this.onsets.options.detector === 'noteforge' ? 'audio-noteforge.s2d7c9f3' : 'agent-commands.sb5b228a'); this.render();
   }
+  // 采音在进行：解析阶段 pending 为真，分析阶段 onsets.busy 也为真。换谱前据此决定要不要确认。
+  get busy() { return Boolean(this.pending || this.onsets.busy); }
+  // 换谱时停掉这轮采音（确认框选“继续切换”，或 replaceChart 给未经确认的换谱兜底）：解析的 AbortController 和核心分析的 controller 都停，
+  // 令牌一并作废——旧流程收尾时发现已不持有令牌，就不再往下分析、不落草稿、不改状态、不报错（见 analyze 的 catch / finally）。
+  interrupt() {
+    if (this.onsets.busy) this.onsets.cancel();
+    const controller = this.resolving; if (!controller) return;
+    controller.abort(); this.resolving = null; this.pending = false; this.targetLineIndex = null; this.render();
+  }
   async analyze({ apply = true } = {}) {
     if (this.onsets.busy || this.pending) { this.cancel(); return; }
     // 联机房间里不落草稿（见 AudioOnsets.placePeaks）：在解析音源、跑模型之前就拒绝，别让用户白等几分钟。
@@ -84,6 +93,7 @@ export class AudioOnsetsPanel {
       if (lockLine) { this.targetLineIndex = lineIndex; this.updateLineTarget(); }
       try {
         const result = await this.onsets.analyze(entry.buffer, { ...range, sourceOffset: offset });
+        if (this.resolving !== controller) return;
         if (revision !== this.sources.revision || !this.sources.isCurrent(entry)) throw Error(t('audio-onsets.s5655475'));
         if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1'));
         this.onsets.preview = { ...result, buffer: entry.buffer, source: entry.id, selection, sourceRevision: revision, offsetSeconds: 0 }; this.onsets.changed();
@@ -96,15 +106,14 @@ export class AudioOnsetsPanel {
           } else { const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null; if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1')); const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, locked, draft: true, generation, snap: options.noteforgeSnap, dropNegative: true }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
         }
         else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
-      } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }
+      } finally { if (lockLine && this.resolving === controller) { this.targetLineIndex = null; this.updateLineTarget(); } }
     } catch (error) {
       // 已取消（或已被新一轮采音取代）的旧流程不再报错，免得盖掉新一轮的状态。
       if (this.resolving !== controller) return;
       throw error;
     } finally {
-      if (this.resolving === controller) { this.resolving = null; this.pending = false; }
-      // 采音会往特征缓存里写，结束后重新取一次占用。
-      if (this.onsets.options.detector === 'noteforge') this.cacheBytes = undefined;
+      // 只有仍持有令牌的流程才收尾：清 pending，并让特征缓存占用重新统计（采音会往缓存里写）。被换谱作废的旧流程只重绘。
+      if (this.resolving === controller) { this.resolving = null; this.pending = false; if (this.onsets.options.detector === 'noteforge') this.cacheBytes = undefined; }
       this.render();
     }
   }

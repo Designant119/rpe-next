@@ -156,6 +156,25 @@ test('NoteForge 采音面板解析阶段（pending、尚未 busy）也显示取�
   assert.equal(analysed, 0); assert.equal(panel.pending, false); assert.deepEqual(notices, []);
 });
 
+test('NoteForge 采音面板 interrupt：换谱确认后同时停解析和分析，旧流程不再分析、不报错', async context => {
+  fakeDom(context);
+  const stuck = stuckSources(), onsets = stubOnsets(); let analysed = 0, cancelled = 0;
+  onsets.analyze = async () => { analysed++; return { peaks: [] }; }; onsets.cancel = () => { cancelled++; };
+  const notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  const running = panel.analyze({ apply: false });
+  assert.equal(panel.pending, true); assert.equal(panel.busy, true, '解析阶段也算正在采音');
+  panel.interrupt();
+  assert.equal(panel.pending, false); assert.equal(panel.busy, false); assert.equal(cancelled, 0, '解析阶段没有核心分析可取消');
+  assert.equal(stuck.pending[0].signal.aborted, true, '解析应收到中止信号');
+  stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running;
+  assert.equal(analysed, 0, '旧流程不应再进分析'); assert.deepEqual(notices, [], '旧流程不报错');
+  // 分析阶段：核心 onsets 也要停，不能只停解析 controller。
+  onsets.busy = true; onsets.dispatchEvent(new Event('change'));
+  const second = new AudioOnsetsPanel(onsets, { original: {} }, () => {});
+  second.interrupt();
+  assert.equal(cancelled, 1, '分析阶段走 onsets.cancel()');
+});
+
 test('解析阶段取消后可以立刻重新采音：旧流程收尾不影响新一轮，新一轮照常走到分析', async context => {
   fakeDom(context);
   const stuck = stuckSources(), onsets = stubOnsets(); let analysed = 0; onsets.analyze = async () => { analysed++; return { peaks: [] }; };

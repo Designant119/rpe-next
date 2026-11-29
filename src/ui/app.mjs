@@ -1411,7 +1411,13 @@ function guardReplace(action) {
     closingLargeChart.then(action).catch(reportError);
   };
   // 采音进行中时换谱会取消这轮分析：放在未保存确认之后问，用户选“留在当前谱面”就什么都不动。
-  const switchChart = () => confirmOnsetsSwitch().then(go => { if (go) proceed(); });
+  // 没在采音时 confirmOnsetsSwitch 同步返回 true，必须当场 proceed：新建/打开谱面不能白等一个微任务，
+  // 否则调用方紧接着保存会先把旧谱面写成项目，随后换谱又清掉 libraryProject。
+  const switchChart = () => {
+    const go = confirmOnsetsSwitch();
+    if (go === true) return proceed();
+    return go.then(ok => { if (ok) proceed(); });
+  };
   if (hasDocument && (session.history.dirty || assetDirty)) confirmAction(t('app.s13472be'), switchChart);
   else switchChart();
 }
@@ -1439,11 +1445,13 @@ async function loadCandidate(candidate, nextAssets, options = {}) {
 function loadVersionSnapshot(snapshot, { force = false } = {}) {
   const project = libraryProject;
   // 采音进行中时先确认：force 只跳过未保存确认，不跳过这个。留在当前谱面就什么都不载入。
-  const run = () => confirmOnsetsSwitch().then(go => go && loadCandidate(
+  // 没在采音时同步载入，避免版本快照和紧接着的保存/渲染抢跑。
+  const load = () => loadCandidate(
     { chart: snapshot.chart, name: snapshot.chartName ?? chartName, project },
     snapshot.assets,
     { preserveRepoId: true, folders: snapshot.folders, dirty: true }
-  ));
+  );
+  const run = () => { const go = confirmOnsetsSwitch(); return go === true ? load() : go.then(ok => ok && load()); };
   if (force || !hasDocument || (!session.history.dirty && !assetDirty)) return run();
   return new Promise((resolve, reject) => {
     showDialog(t('app.s13472be'), t('app.s47a52ce'));
@@ -1460,7 +1468,7 @@ function loadVersionSnapshot(snapshot, { force = false } = {}) {
 // 换谱前的采音确认（guardReplace、loadVersionSnapshot）：采音正在解析或分析时弹框，选“继续切换”先停掉这轮采音（解析和分析的 controller 都停，
 // 旧流程作废后不再落草稿、不报错，见 AudioOnsetsPanel.interrupt）再放行；留在当前谱面返回 false，什么都不动。没在跑时不弹框，直接放行。
 function confirmOnsetsSwitch() {
-  if (!audioOnsetsPanel.busy) return Promise.resolve(true);
+  if (!audioOnsetsPanel.busy) return true;
   return confirmChoice(t('app.sce0b073'), t('app.s38db641'), t('app.sd5a9258'), t('app.seeaac44')).then(go => { if (go) audioOnsetsPanel.interrupt(); return go; });
 }
 

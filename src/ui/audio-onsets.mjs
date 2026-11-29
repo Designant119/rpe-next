@@ -32,11 +32,11 @@ export class AudioOnsetsPanel {
     catch (error) { this.statusText = error.message; this.notify(error.message, 'error'); }
     finally { this.configuring = false; this.render(); }
   }
-  setting(name, value) { if (this.pending) return; if (this.onsets.draft) this.onsets.discardDraft(); this.onsets.configure({ [name]: value }); localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); }
+  setting(name, value) { if (this.pending) return; if (this.onsets.draft) this.onsets.discardDraftQuietly(); this.onsets.configure({ [name]: value }); localPreferences.setItem(preferenceKey, JSON.stringify(this.onsets.options)); }
   changeRangeUnit(unit) {
     if (this.pending) return;
     const previous = this.onsets.options.noteforgeRangeUnit === 'beats' ? 'beats' : 'seconds';
-    if (unit === previous) return; if (this.onsets.draft) this.onsets.discardDraft();
+    if (unit === previous) return; if (this.onsets.draft) this.onsets.discardDraftQuietly();
     let start = Math.max(0, Number(this.onsets.options.noteforgeStart) || 0), end = Math.max(0, Number(this.onsets.options.noteforgeEnd) || 0);
     try {
       if (unit === 'beats') {
@@ -222,20 +222,21 @@ export class AudioOnsetsPanel {
     const insert = this.button(draft ? t('audio-noteforge.s9b3d1c7') : isNoteforge ? t('audio-noteforge.s7c1e9a4') : t('audio-noteforge.s6e8b2d4'), async () => {
       if (isNoteforge) {
         if (!draft) { await this.analyze({ apply: false }); return; }
-        const kept = onsets.keepDraft(); this.statusText = t('audio-noteforge.s7e3d9b1', { p0: kept }); return;
+        // 超大谱的转正要等工作线程落定（keepDraft 返回 promise）：落定后才报成功，失败由 button() 显示错误。
+        const kept = await onsets.keepDraft(); this.statusText = t('audio-noteforge.s7e3d9b1', { p0: kept }); return;
       }
       if (!onsets.preview) throw Error(t('audio-noteforge.s3d1a7e5'));
       const xs = onsets.options.detector === 'noteforge' && onsets.options.layoutEnabled ? onsets.placementXs(onsets.preview.peaks) : null;
       const result = onsets.applyPeaks(onsets.preview.peaks, { positionX: this.positionX, xs });
       this.statusText = t('audio-noteforge.s1c9f5a3', { p0: result.added, p1: result.skipped });
     });
-    // 清理特征缓存期间预览/落谱按钮禁用（主进程同样会拒）；同一个按钮充当“保留草稿”时不碰缓存，不受影响。
-    insert.disabled = onsets.busy || this.pending || this.configuring || (isNoteforge && this.cleaningCache && !draft) || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
+    // 清理特征缓存期间预览/落谱按钮禁用（主进程同样会拒）；同一个按钮充当“保留草稿”时不碰缓存，不受影响。草稿转正/删除在途时也不能再点。
+    insert.disabled = onsets.busy || this.pending || this.configuring || Boolean(onsets.draftTask) || (isNoteforge && this.cleaningCache && !draft) || !this.sources.original || (!isNoteforge && !onsets.preview); positionLabel.append(position);
     if (isNoteforge) {
       const actionRow = node('div', '', 'audio-source-actions'); actionRow.append(insert); if (onsets.busy || this.pending) actionRow.append(this.button(t('audio-onsets.sed40b99'), () => this.cancel())); this.host.append(actionRow, node('p', t('audio-noteforge.s8e2d6c1'), 'hint'));
       if (draft) {
-        const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), () => { const removed = onsets.discardDraft(); this.statusText = t('audio-noteforge.s8c4e1b9', { p0: removed }); });
-        discard.disabled = onsets.busy || this.pending; discardRow.append(discard); this.host.append(discardRow);
+        const discardRow = node('div', '', 'audio-source-actions'), discard = this.button(t('audio-noteforge.s2f6a8d1'), async () => { const removed = await onsets.discardDraft(); this.statusText = t('audio-noteforge.s8c4e1b9', { p0: removed }); });
+        discard.disabled = onsets.busy || this.pending || Boolean(onsets.draftTask); discardRow.append(discard); this.host.append(discardRow);
       }
       const positionRow = node('div', '', 'audio-source-actions'); positionRow.append(positionLabel); this.host.append(positionRow);
     } else { insertRow.append(insert, positionLabel); this.host.append(insertRow); }

@@ -1516,27 +1516,34 @@ async function togglePlayback() {
 }
 
 // 手动保存与导出共用的一套草稿语义：有 NoteForge 草稿就等效于点了“保留”，转成正式音符并提示，返回转正的数量。
-function keepDrafts() {
-  const keptDrafts = audioOnsets.draft ? audioOnsets.keepDraft() : 0;
+// 超大谱的转正要等工作线程确认（keepDraft 返回 promise）：落定后才提示成功；失败就抛出去，草稿原样留着，不能报成功。
+async function keepDrafts() {
+  const keptDrafts = audioOnsets.draft ? await audioOnsets.keepDraft() : 0;
   if (keptDrafts) notify(t('audio-noteforge.s7e3d9b1', { p0: keptDrafts }), 'success');
   return keptDrafts;
 }
 // 导出对话框真正写出前调用：草稿此时才转正，取消导出不动谱面；没有草稿就还是打开对话框时的那份谱面。
 // 超大谱工程的“工程另存为”走 largeDocument.save，不经过这里。
-function chartForExport(chart) { return keepDrafts() ? session.chart : chart; }
-function save() {
+async function chartForExport(chart) { return await keepDrafts() ? session.chart : chart; }
+async function save() {
   noiseEditor.flush();
   checkpointEditTime();
+  const savingSession = session;
   // 超大谱的提交要等工作线程往返：往返未完成时刚落的草稿还没换到页面上（这时转正一个都找不到），提交也会被拒。先等这次往返结束再从头保存。
-  if (session.largeDocument?.busy) { const savingSession = session; return savingSession.largeDocument.pending.catch(() => {}).then(() => { if (savingSession === session) return save(); }); }
+  // 在途的是草稿转正/删除（audioOnsets.draftTask）时等它本身：它失败就直接中止，不写盘也不报成功——草稿还橙色留在谱面上，这时保存会把 isFake 写进工程。
+  if (audioOnsets.draftTask || session.largeDocument?.busy) {
+    await (audioOnsets.draftTask ?? savingSession.largeDocument.pending.catch(() => {}));
+    if (savingSession === session) return save();
+    return;
+  }
   // 文案承诺手动保存等效于保留 NoteForge 采音：先把草稿转成正式音符再保存；放在 capture 之前，保存快照与 markSaved 拿到的都是转正后的谱面。
-  keepDrafts();
+  // 超大谱要等这次转正在工作线程落定（keepDrafts 内部 await），失败就抛出：保存中止，不写盘。
+  await keepDrafts();
   if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');
   mods?.runtime.emit('editor:save-started',{});
-  const savingSession = session;
   return manualSaves.save(savingSession, () => {
     const document = session.chart; const snapshot = projectEditClock.snapshot(document); delete snapshot.chartTime;
     const project = { ...(libraryProject ?? { id: crypto.randomUUID(), source: t('app.s70d7944'), imported: Date.now() }),

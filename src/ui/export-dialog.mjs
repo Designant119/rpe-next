@@ -65,7 +65,7 @@ export function showExportDialog(chart, assets, chartName, onExport, identifier,
       if (compatibility === 'rpe' && chart.blockAreaList?.length && !removeNoise.checked) throw new Error(t('export-dialog.sac6ba5f'));
       if (compatibility === 'rpe' && hasGlobalEvents && !removeGlobal.checked) throw Error(t('export-dialog.se25f82b'));
       // 真正写出前把谱面交给调用方最后处理一次（NoteForge 草稿此时转正）；没给就原样导出打开对话框时的谱面。
-      if (prepareChart) chart = prepareChart(chart);
+      if (prepareChart) chart = await prepareChart(chart);
       const source = editTime ? { ...chart, rpeNextEditTime: editTime() } : chart;
       const prepared = container === 'pez' ? await prepareShaderExport(source, assets, chartName) : { chart: source, assets };
       const result = createChartExport(prepared.chart, prepared.assets, chartName, { bakeCustomEasing: bake.checked, includeUnusedFiles: unused.checked, includeBackupCharts, compatibility, format: container, compact: compact.checked, name: name.value, identifier, clampBezier: compatibility === 'rpe' && clampBezier.checked, bezierMargin: Number(margin.value), removeNoiseAreas: compatibility === 'rpe' && removeNoise.checked, removeGlobalEvents: compatibility === 'rpe' && removeGlobal.checked, split: { simplify: simplify.checked, tolerance: Number(tolerance.value) } });

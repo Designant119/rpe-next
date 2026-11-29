@@ -501,7 +501,7 @@ test('草稿标记挂在不落盘的地方：序列化和 structuredClone 都不
 // app.mjs 依赖 DOM，这里把 save() 和它用到的 keepDrafts() 的源码抽出来放进沙箱，配上真实的 EditorSession / AudioOnsets / ManualSaveQueue 驱动。
 const saveSandbox = async (session, onsets) => {
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('function keepDrafts() {'), end = source.indexOf('\nfunction validateCommit', start);
+  const start = source.indexOf('async function keepDrafts() {'), end = source.indexOf('\nfunction validateCommit', start);
   assert.ok(start > 0 && end > start, '应能从 app.mjs 定位 save() 和草稿 helper');
   const writes = [], notices = [], keepLabel = t('audio-noteforge.s4b7d1a9'), keeps = () => session.history.undoStack.filter(command => command.label === keepLabel).length;
   const sandbox = {
@@ -549,10 +549,11 @@ test('手动保存前草稿被编辑过也一样：save() 把编辑过的草稿�
 
 // 超大谱夹具：真实的 LargeChartEditor 接一个假的文档后端（不依赖 SQLite 和 zip）。后端只实现编辑器用到的 page / edit / save，
 // 响应同样经 structuredClone（模拟 IPC：page 回来的音符是带 _rpenLargeRef 的新对象，不带草稿标记）。hold() 卡住一次往返，让编辑器处于 busy。
+// document.failNextEdit 置 true 后，下一次 edit 像工作线程失败那样抛错（只失败这一次）。
 const largeFixture = async () => {
   const base = new EditorSession().chart, lines = base.judgeLineList.map((line, index) => ({ ...line, notes: [], numOfNotes: 0, _rpenLargeLine: `line-${index}` }));
   const document = {
-    id: 'large-test', revision: 1, dirty: false, undo: [], redo: [], nextId: 1, calls: [], edits: [], saved: null,
+    id: 'large-test', revision: 1, dirty: false, undo: [], redo: [], nextId: 1, calls: [], edits: [], saved: null, failNextEdit: false,
     header: { ...base, judgeLineList: lines }, rows: lines.map(() => []),
     summary() { return { id: this.id, chart: this.header, revision: this.revision, total: this.rows.flat().length, lines: this.rows.map(rows => rows.length), undo: this.undo, redo: this.redo, dirty: this.dirty }; },
     page({ lines: wanted, start, end }) {
@@ -577,6 +578,7 @@ const largeFixture = async () => {
   const session = new EditorSession(structuredClone(document.header)), errors = [];
   const call = async (method, _id, value) => {
     document.calls.push(method); if (method === 'edit') document.edits.push(value);
+    if (method === 'edit' && document.failNextEdit) { document.failNextEdit = false; throw Error('工作线程编辑失败'); }
     if (method === 'page') return structuredClone(document.page(value));
     if (method === 'edit') return structuredClone(document.edit(value));
     if (method === 'save') { document.dirty = false; document.saved = structuredClone(document.rows); return structuredClone(document.summary()); }
@@ -646,7 +648,7 @@ test('超大谱正忙时 session.commit 返回 false：落谱抛本地化错误�
   assert.equal(onsets.discardDraft(), 0); assert.equal(onsets.draft, record, '放弃被拒时入口保留'); assert.equal(draftNotes(session).length, 2);
   assert.equal(document.edits.length, edits, '保留/放弃被拒的提交都没发出去');
   await release();
-  assert.equal(onsets.keepDraft(), 2); await editor.flush();
+  assert.equal(await onsets.keepDraft(), 2); await editor.flush();
   assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null); assert.deepEqual(errors, []);
 });
 
@@ -694,7 +696,7 @@ const exportSandbox = async (context, session, onsets) => {
   context.after(() => { for (const [key, value] of Object.entries(exportOriginals)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
   const { showExportDialog } = await import('../src/ui/export-dialog.mjs');
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8'), lines = source.split('\n');
-  const helpers = source.slice(source.indexOf('function keepDrafts() {'), source.indexOf('function save() {'));
+  const helpers = source.slice(source.indexOf('async function keepDrafts() {'), source.indexOf('async function save() {'));
   const exportLine = lines.find(line => line.startsWith("listen('#export'")), conflictLine = lines.find(line => line.includes("t('app.s15e8f96'), () => showExportDialog("));
   assert.ok(helpers.includes('function chartForExport(') && exportLine && conflictLine, '应能从 app.mjs 定位导出入口和草稿 helper');
   const notices = []; let exportButton;
@@ -708,7 +710,7 @@ const exportSandbox = async (context, session, onsets) => {
     const { name, bytes } = saved.at(-1), text = new TextDecoder().decode(name.endsWith('.pez') ? (await readZip(bytes)).get('chart.json') : bytes);
     return { name, text, chart: JSON.parse(text) };
   };
-  return { exportAs, exportButton, conflictExport, chartForExport, showExportDialog, notices };
+  return { exportAs, exportButton, conflictExport, chartForExport, showExportDialog, notices, saved };
 };
 
 test('导出与手动保存同一套草稿语义：落草稿后不点保留直接导出，四种格式写出的都是转正后的正式音符，不含 isFake/alpha/color 草稿字段；冲突对话框的导出入口也一样', async context => {
@@ -736,10 +738,70 @@ test('导出与手动保存同一套草稿语义：落草稿后不点保留直�
   assert.equal(draftFree(text), true); assert.deepEqual(chart.judgeLineList[0].notes.slice(3).map(formalRow), [[-400, 0, 255, undefined], [-500, 0, 255, undefined]]);
   assert.equal(keeps(), 2); assert.deepEqual(notices[1], [t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success']);
   // 没有草稿的谱面：不提交、不提示，交给导出的还是打开对话框时的那份谱面；对话框不传 prepareChart 时照常导出。
-  assert.equal(chartForExport(session.chart), session.chart);
+  assert.equal(await chartForExport(session.chart), session.chart);
   const plain = await exportAs(conflictExport, 'rpe:json');
   assert.equal(keeps(), 2); assert.equal(notices.length, 2); assert.equal(plain.chart.judgeLineList[0].notes.length, 5);
   assert.equal((await exportAs(() => showExportDialog(session.chart, new Map(), 'chart.json', () => {}), 'next:json')).chart.judgeLineList[0].notes.length, 5);
+});
+
+// 超大谱的草稿转正/删除只是把编辑排进工作线程，成败要等往返落定（AudioOnsets.settleDraft）。落一份草稿并清空调用记录/提示，供下面的失败场景用。
+const largeDraft = async () => {
+  const fixture = await largeFixture(), { save, notices } = await saveSandbox(fixture.session, fixture.onsets);
+  fixture.onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true }); await fixture.editor.flush();
+  fixture.document.calls.length = 0; notices.length = 0;
+  return { ...fixture, save, notices, record: fixture.onsets.draft, failure: { message: '工作线程编辑失败' } };
+};
+const orangeDraft = session => draftNotes(session).length === 2 && draftNotes(session).every(isFake);
+
+test('超大谱：草稿转正/删除在工作线程失败时不清草稿记录——提交在途时按 Ctrl+S 等它落定，失败就中止，不写盘、不报成功，橙色音符和入口都留着；恢复后重试成功，之后的保存不写 isFake', async () => {
+  for (const action of ['keepDraft', 'discardDraft']) {
+    const { session, editor, document, errors, onsets, save, notices, record, failure } = await largeDraft(), written = action === 'keepDraft' ? [[300, true], [400, true]] : [];
+    assert.ok(orangeDraft(session), action + '：落谱后页面上是橙色草稿');
+    // 让这次转正/删除在工作线程失败；编辑刚排进队列、还没落定就按 Ctrl+S（面板点完立刻保存的情形）。
+    document.failNextEdit = true;
+    // 修复前 keepDraft/discardDraft 拿到 true 就把 this.draft 清了；现在落定前记录留着，返回的是只属于这次操作的 promise。
+    const failing = onsets[action]();
+    assert.equal(typeof failing.then, 'function', action + '：超大谱下返回 promise'); assert.equal(onsets.draftTask, failing); assert.equal(editor.busy, true);
+    assert.equal(onsets.draft, record, action + '：提交在途时草稿记录还在');
+    const saving = save();
+    await assert.rejects(failing, failure, action + '：调用方拿到工作线程的错误'); await assert.rejects(saving, failure, action + '：等它的保存随之中止');
+    assert.equal(document.saved, null, action + '：没写盘'); assert.equal(document.calls.includes('save'), false, action + '：没发起保存'); assert.deepEqual(notices, [], action + '：没报成功');
+    assert.deepEqual(errors, ['工作线程编辑失败'], action + '：错误经编辑器的错误通道报出');
+    assert.equal(onsets.draft, record, action + '：失败后草稿记录还在'); assert.equal(onsets.draftTask, null); assert.equal(editor.busy, false);
+    assert.ok(orangeDraft(session), action + '：橙色音符还在谱面上');
+    // 恢复后重试成功：在途期间对账监听不碰草稿记录，落定后才清；之后的保存写进工程的不是 isFake 草稿。
+    const retry = onsets[action]();
+    session.history.document = structuredClone(session.chart); session.notify();
+    assert.equal(onsets.draft, record, action + '：在途期间 notify 不对账，草稿记录不会被提前清掉');
+    assert.equal(await retry, 2, action + '：重试成功'); await editor.flush();
+    assert.equal(onsets.draft, null, action + '：落定后草稿记录清掉'); assert.equal(onsets.draftTask, null); assert.equal(document.saved, null, action + '：转正/删除本身不写盘');
+    assert.deepEqual(draftNotes(session).map(note => [note.positionX, formal(note)]), written, action + '：页面上是转正后的音符 / 没有草稿音符');
+    await save();
+    assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), written, action + '：之后保存写进工程的不是 isFake 草稿');
+    assert.deepEqual(notices, [['超大谱工程已保存', 'success']], action + '：这次保存才报成功');
+  }
+});
+
+test('超大谱：空闲时按 Ctrl+S，转正在工作线程失败同样中止保存——不写盘、不报“已保留”，草稿原样留着；导出入口转正失败时对话框报错、不产出；工作线程恢复后再保存才成功', async context => {
+  const { session, document, errors, onsets, save, notices, record, failure } = await largeDraft();
+  // 修复前 save() 调完 keepDrafts() 就当转正成功：this.draft 已清，随后 largeDocument.save 把橙色 isFake 音符写进工程。
+  document.failNextEdit = true;
+  await assert.rejects(save(), failure, '保存等转正落定，失败即中止');
+  assert.equal(document.saved, null, '没写盘'); assert.equal(document.calls.includes('save'), false, '没发起保存'); assert.deepEqual(notices, [], '没报“已保留”，也没报“已保存”');
+  assert.equal(onsets.draft, record, '草稿记录还在'); assert.equal(onsets.draftTask, null); assert.ok(orangeDraft(session), '橙色音符还在'); assert.deepEqual(errors, ['工作线程编辑失败']);
+  // 导出对话框的入口（chartForExport → keepDrafts，冲突对话框的“导出 PEZ”就是它）：转正失败时对话框显示错误，什么都不产出。
+  // 顶栏 #export 在超大谱下走 largeDocument.save(true)、不开对话框，不在这里。
+  document.failNextEdit = true;
+  const { conflictExport, saved } = await exportSandbox(context, session, onsets);
+  conflictExport(); descendants(exportNodes.get('#modal-content')).find(node => node.tag === 'select').value = 'next:json';
+  await exportNodes.get('#modal-apply').onclick();
+  assert.equal(exportNodes.get('#modal-error').textContent, '工作线程编辑失败', '导出对话框报错'); assert.deepEqual(saved, [], '没产出文件');
+  assert.equal(onsets.draft, record); assert.ok(orangeDraft(session));
+  // 工作线程恢复：再保存一次，转正成功后才写盘，写进工程的是正式音符。
+  await save();
+  assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true]], '写进工程的不是 isFake 草稿');
+  assert.equal(onsets.draft, null); assert.ok(draftNotes(session).every(formal));
+  assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
 });
 
 // 跨线夹具：草稿落在第 1 条线。两条线上都有用户自己的同色假音符——源线的 50 和目标线的 60 落谱前就在，目标线的 70 是落谱之后才放的——

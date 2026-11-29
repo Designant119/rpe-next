@@ -42,6 +42,8 @@ const draftMembers = (record, notes, continued = false, wanted = record?.notes.s
 // 多份草稿记录里找当前在谱面上的那份（见 pickDraft）。带标记的命中最多者优先（标记只属于这一份记录）；
 // 其次的次序：值命中多者优先，再是延续下来的当前草稿，完全并列时后登记的优先。
 const outranks = (rank, best) => rank[0] !== best[0] ? rank[0] > best[0] : rank[1] !== best[1] ? rank[1] > best[1] : rank[2] >= best[2];
+// 不等结果的放弃（换谱、改设置、重新落谱前的清理）：超大谱时成败在后台落定，失败由 largeDocument 的 error 通道报出，这里只接住 rejection。
+const quiet = result => { if (typeof result?.then === 'function') result.catch(() => {}); return result; };
 
 // 分析中锁定的判定线的身份（lockTarget 记、placePeaks 凭句柄核对）。联机谱面的线带 _rpeCollabId、超大谱的带 _rpenLargeLine，整谱克隆、换页后仍在，
 // 但要谱内唯一才可信（普通谱面里复制线会连 id 一起复制）。普通谱面的线没有 id，对象引用也不可靠（编辑器改线都是 { ...line } 展开），
@@ -50,7 +52,7 @@ const LINE = Symbol('noteforge-line'), LINE_IDS = ['_rpeCollabId', '_rpenLargeLi
 const lockedIn = (chart, locked) => { const line = chart?.judgeLineList?.[locked.lineIndex]; return Boolean(line) && (locked.id ? line[locked.id] === locked.key : (line[LINE] ?? line) === locked.key); };
 
 export class AudioOnsets extends EventTarget {
-  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; this.drafts = new WeakMap(); this.draftLines = new WeakMap(); this.watched = new WeakSet(); this.settling = false; }
+  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; this.drafts = new WeakMap(); this.draftLines = new WeakMap(); this.watched = new WeakSet(); this.settling = false; this.draftTask = null; }
   changed() { this.dispatchEvent(new Event('change')); }
   configure(options) {
     const merged = { ...this.options, ...options }; const next = validateNoteforgeSettings(merged); if (options.detector && options.detector !== this.options.detector && options.minConfidence === undefined) next.minConfidence = options.detector === 'ddc' ? .15 : .35;
@@ -61,7 +63,7 @@ export class AudioOnsets extends EventTarget {
   }
   clearPreview() { this.preview = null; this.changed(); }
   placementXs(peaks) { return noteforgePlacementXs(peaks); }
-  resetForChart() { this.cancel(); const session = this.getSession?.(); if (this.draft) this.discardDraft(); else { this.preview = null; this.changed(); } this.draft = null; this.preview = null; if (session) this.drafts.delete(session); this.generation++; this.changed(); }
+  resetForChart() { this.cancel(); const session = this.getSession?.(); if (this.draft) this.discardDraftQuietly(); else { this.preview = null; this.changed(); } this.draft = null; this.preview = null; this.draftTask = null; if (session) this.drafts.delete(session); this.generation++; this.changed(); }
   cancel() { this.controller?.abort(); }
   async analyze(buffer, options, signal) {
     checkAgentSignal(signal); if (this.busy) throw Error(t('audio-onsets.s8d704ac'));
@@ -124,7 +126,8 @@ export class AudioOnsets extends EventTarget {
     session.addEventListener('change', () => {
       const chart = session.chart; if (chart === seen) return;
       const previous = seen; seen = chart;
-      if (this.settling || (this.draft && this.draft.session !== session)) return;
+      // 超大谱的草稿转正/删除在途时（draftTask）由 settleDraft 收尾，监听不对账：旧草稿不会被一次 notify 清掉或换成别的记录。
+      if (this.settling || this.draftTask || (this.draft && this.draft.session !== session)) return;
       // 先按变化前的谱面记下“草稿不在的线上”的假音符，再对账：这次变化若正好把草稿移到或粘贴到那条线上，线上原有的假音符已被记成用户自己的。
       if (this.draft) this.rememberOwn(this.draft, previous);
       const found = this.pickDraft(this.drafts.get(session) ?? [], chart);
@@ -222,7 +225,7 @@ export class AudioOnsets extends EventTarget {
     if (draft && this.getSession?.()?.collaboration) throw Error(t('audio-noteforge.s7144ca0'));
     // 分析期间锁定的判定线：落谱前核对还是那一条、还在原来的位置。对不上（被删除、调序、替换）就报错，旧草稿也不动，不能拿旧下标落到现在的线上。
     if (locked && !lockedIn(this.getSession?.()?.chart, locked)) throw Error(t('audio-noteforge.s6d1b3e8'));
-    if (draft && this.draft) this.discardDraft();
+    if (draft && this.draft) this.discardDraftQuietly();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;
     const chart = session.chart, line = chart.judgeLineList[target]; if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
@@ -287,7 +290,10 @@ export class AudioOnsets extends EventTarget {
         line.numOfNotes = line.notes.length;
       }
       // 提交被拒（超大谱正忙）时草稿还原样在线上：抛错、不动 this.draft，不能报“已保留 N 个”。
-      if (kept) { if (session.commit(t('audio-noteforge.s4b7d1a9'), chart) === false) throw Error(t('audio-noteforge.s28a7e3f')); }
+      if (kept) {
+        if (session.commit(t('audio-noteforge.s4b7d1a9'), chart) === false) throw Error(t('audio-noteforge.s28a7e3f'));
+        if (session.largeDocument) return this.settleDraft(draft, session, kept);
+      }
       this.draft = null; this.preview = null; this.changed(); return kept;
     });
   }
@@ -305,11 +311,25 @@ export class AudioOnsets extends EventTarget {
           // 提交被拒（超大谱正忙）时草稿还原样在线上：入口留着下次再放弃，也不报“已弃用 N 个”。这里不能抛错——换谱、改设置、
           // 重新落谱都先调它清草稿，不能因为超大谱正忙而中断。
           if (session.commit(t('audio-noteforge.s2e8c4b6'), chart) === false) return 0;
+          if (session.largeDocument) return this.settleDraft(draft, session, removed);
         }
       }
       this.draft = null; this.preview = null; this.changed(); return removed;
     });
   }
+  // 超大谱的提交只是排进工作线程（session.commit 返回 true），成败要等 largeDocument.pending 落定。落定前草稿记录和预览都留着，
+  // 对账监听也不碰它（见 remember）；落定成功才清，而且只清这次操作自己的那份记录；失败则原样留着，把错误交给调用方。
+  // 返回的 promise 只属于这次操作；draftTask 指向在途的那一个，save() 据此等它落定、失败即中止。
+  settleDraft(draft, session, count) {
+    const task = session.largeDocument.pending.then(() => {
+      if (this.draftTask === task) this.draftTask = null;
+      if (this.draft === draft) { this.draft = null; this.preview = null; }
+      this.changed(); return count;
+    }, error => { if (this.draftTask === task) this.draftTask = null; this.changed(); throw error; });
+    this.draftTask = task; this.changed(); return task;
+  }
+  // 换谱、改设置、重新落谱前的清理：不等结果。超大谱时成败在后台落定，失败由 largeDocument 的 error 通道报出。
+  discardDraftQuietly() { return quiet(this.discardDraft()); }
   // 保存时不把橙色草稿写进谱面文件。不看 this.draft 此刻是否为空（撤销后可能还没对账上），而是按这份谱面会话
   // 登记的全部草稿记录，把仍在谱面里的 isFake 草稿音符一律滤掉（草稿跨了几条线就滤几条线）；只替换有草稿的判定线，其他对象保持原样。
   chartWithoutDraft(chart) {

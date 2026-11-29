@@ -265,7 +265,7 @@ test('桌面 NoteForge 主进程失败的文案按 code 本地化：英文界面
     { code: 'source-denied', message: '请求来源无效' }, { code: 'root-missing', message: '先填 NoteForge 目录（noteforge-infer 那一层）' },
     { code: 'root-not-absolute', message: 'NoteForge 目录必须是绝对路径' }, { code: 'root-layout', message: '这个目录里没有 noteforge/ 和 models/' },
     { code: 'root-models', message: '这个目录缺少 NoteForge 模型或配套文件' }, { code: 'python-invalid', message: 'Python 路径无效' },
-    { code: 'audio-too-large', message: '音频过大或为空' }, { code: 'density-invalid', message: 'NoteForge 密度无效' }, { code: 'samples-invalid', message: 'NoteForge 采样次数无效' },
+    { code: 'audio-empty', message: '音频是空的（0 字节），换一个再采音' }, { code: 'audio-too-large', message: '音频过大' }, { code: 'density-invalid', message: 'NoteForge 密度无效' }, { code: 'samples-invalid', message: 'NoteForge 采样次数无效' },
     { code: 'audio-name-invalid', message: 'NoteForge 音频文件名无效' }, { code: 'ratio-invalid', message: 'NoteForge 键型占比无效' }, { code: 'stopped', message: 'NoteForge 已停止' },
     { code: 'no-notes', message: 'NoteForge 没有产出音符' }, { code: 'probe-timeout', message: 'Python 环境检测超时' },
     { code: 'cache-cleaning', message: 'NoteForge 特征缓存正在清理，清理结束后再预览或生成' },

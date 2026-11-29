@@ -101,7 +101,9 @@ async function runNoteforge(payload, onProgress = () => {}) {
   checkPaths(root, python);
   // 清理缓存的 rm 进行到一半时不能再起新任务：Python 会往正在删除的目录里写特征。带 code，渲染层据此本地化。
   if (cleaningCache) throw fail('cache-cleaning', 'NoteForge 特征缓存正在清理，清理结束后再预览或生成');
-  if (!bytes || bytes.byteLength > MAX_AUDIO) throw fail('audio-too-large', '音频过大或为空');
+  // 空音频和过大音频分开报：0 字节不是“太大”，说清楚让用户换文件，别让它进 Python。
+  if (!bytes || !bytes.byteLength) throw fail('audio-empty', '音频是空的（0 字节），换一个再采音');
+  if (bytes.byteLength > MAX_AUDIO) throw fail('audio-too-large', '音频过大');
   const densityValue = Number(density), consensusValue = Number(consensus);
   if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw fail('density-invalid', 'NoteForge 密度无效');
   if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw fail('samples-invalid', 'NoteForge 采样次数无效');

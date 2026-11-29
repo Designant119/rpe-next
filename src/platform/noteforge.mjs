@@ -17,6 +17,7 @@ export const CLI_FAILURES = {
   'root-models': () => t('audio-noteforge.s0ab7ead'),
   'python-invalid': () => t('audio-noteforge.s6da1425'),
   'cache-cleaning': () => t('audio-noteforge.s1fae47b9'),
+  'audio-empty': () => t('audio-noteforge.s4d7a9e2'),
   'audio-too-large': () => t('audio-noteforge.s487ca02'),
   'density-invalid': () => t('audio-noteforge.s1936755'),
   'samples-invalid': () => t('audio-noteforge.s5e0e8ca'),

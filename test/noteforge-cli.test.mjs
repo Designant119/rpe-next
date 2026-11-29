@@ -377,7 +377,7 @@ test('桌面 NoteForge 经 IPC 回到渲染层的失败一律带稳定 code：�
   for (const [overrides, message, code] of [
     [{ density: 'x' }, 'NoteForge 密度无效', 'density-invalid'], [{ density: 0 }, 'NoteForge 密度无效', 'density-invalid'],
     [{ consensus: 0 }, 'NoteForge 采样次数无效', 'samples-invalid'], [{ consensus: 1.5 }, 'NoteForge 采样次数无效', 'samples-invalid'],
-    [{ bytes: null }, '音频过大或为空', 'audio-too-large'], [{ name: 123 }, 'NoteForge 音频文件名无效', 'audio-name-invalid'],
+    [{ bytes: null }, '音频是空的（0 字节），换一个再采音', 'audio-empty'], [{ bytes: new Uint8Array(0) }, '音频是空的（0 字节），换一个再采音', 'audio-empty'], [{ name: 123 }, 'NoteForge 音频文件名无效', 'audio-name-invalid'],
     [{ root: '' }, '先填 NoteForge 目录（noteforge-infer 那一层）', 'root-missing'], [{ root: 'relative/path' }, 'NoteForge 目录必须是绝对路径', 'root-not-absolute'],
     [{ root: payload.home }, '这个目录里没有 noteforge/ 和 models/', 'root-layout'], [{ root: layout }, '这个目录缺少 NoteForge 模型或配套文件', 'root-models'],
     [{ python: '' }, 'Python 路径无效', 'python-invalid'],

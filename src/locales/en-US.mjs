@@ -4363,6 +4363,7 @@ export default {
     'audio-noteforge.s3e9c1f2': 'Cache folder: {p0}',
     'audio-noteforge.s0d84d80': 'Clear the NoteForge feature cache? The next run has to compute whole-song features again, which is slow.',
     'audio-noteforge.s1fae47b9': 'The NoteForge feature cache is being cleared; preview or generate again once it finishes',
+    'audio-noteforge.s6d1b3e8': 'The target line was deleted, reordered or replaced during analysis, so nothing was inserted. Preview again.',
     'audio-onsets.s2712f36': "Invalid onset candidate filter parameters",
     'audio-onsets.sadc67cf': "Invalid onset score",
     'audio-sources.sdd1d7cc': "Original audio",

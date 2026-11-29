@@ -4357,6 +4357,7 @@ export default {
     'audio-noteforge.s3e9c1f2': '缓存目录：{p0}',
     'audio-noteforge.s0d84d80': '清理 NoteForge 特征缓存？下次采音要重新计算整曲特征，会比较慢。',
     'audio-noteforge.s1fae47b9': 'NoteForge 特征缓存正在清理，清理结束后再预览或生成',
+    'audio-noteforge.s6d1b3e8': '分析期间落点判定线被删除、调序或替换，本次没有落谱，请重新预览。',
     'audio-onsets.s2712f36': "起音候选筛选参数无效",
     'audio-onsets.sadc67cf': "起音分数无效",
     'audio-sources.sdd1d7cc': "原音频",

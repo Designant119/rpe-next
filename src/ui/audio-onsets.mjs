@@ -78,6 +78,8 @@ export class AudioOnsetsPanel {
       if (options.detector === 'noteforge' && Number(options.noteforgeEnd) > Number(options.noteforgeStart)) { range.startSeconds = Number(options.noteforgeStart); range.endSeconds = Math.min(Number(options.noteforgeEnd), entry.buffer.duration); }
       const lockLine = options.detector === 'noteforge';
       const lineIndex = lockLine ? (this.onsets.getSession?.()?.lineIndex ?? 0) : null;
+      // 锁定不只是显示：记下这条线的身份，落谱前核对还是它、还在原位，否则报错不落（见 AudioOnsets.lockTarget / placePeaks）。
+      const locked = lockLine ? this.onsets.lockTarget(lineIndex) : null;
       if (lockLine) { this.targetLineIndex = lineIndex; this.updateLineTarget(); }
       try {
         const result = await this.onsets.analyze(entry.buffer, { ...range, sourceOffset: offset });
@@ -88,9 +90,9 @@ export class AudioOnsetsPanel {
           if (apply) {
             const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null;
             if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1'));
-            const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, generation, snap: options.noteforgeSnap, dropNegative: true });
+            const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, locked, generation, snap: options.noteforgeSnap, dropNegative: true });
             this.statusText = t('audio-noteforge.s1c9f5a3', { p0: placed.added, p1: placed.skipped });
-          } else { const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null; if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1')); const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, draft: true, generation, snap: options.noteforgeSnap, dropNegative: true }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
+          } else { const xs = options.layoutEnabled ? this.onsets.placementXs(result.peaks) : null; if (generation !== this.onsets.generation || analysisSession !== this.onsets.getSession?.()) throw Error(t('audio-noteforge.s4c7a2e1')); const placed = this.onsets.applyPeaks(result.peaks, { positionX: this.positionX, xs, lineIndex, locked, draft: true, generation, snap: options.noteforgeSnap, dropNegative: true }); this.statusText = t('audio-noteforge.s4d8b2f6', { p0: placed.added }); }
         }
         else this.statusText = t('audio-onsets.s4502cb0', { p0: result.peaks.length, p1: options.detector === 'mapper' ? t('audio-onsets.scfa5beb') : t('audio-onsets.s6597711'), p2: current.toFixed(2), p3: end.toFixed(2), p4: options.detector === 'mapper' ? 'Mapperatorinator ' + result.model.name : options.detector === 'ddc' ? 'DDC' : t('audio-onsets.s97b3dd0') }); this.render();
       } finally { if (lockLine) { this.targetLineIndex = null; this.updateLineTarget(); } }

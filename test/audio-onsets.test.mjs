@@ -20,7 +20,7 @@ import { CollaborationClient } from '../src/application/collaboration-client.mjs
 import { LargeChartEditor } from '../src/application/large-chart-editor.mjs';
 import { beatValue, fromNumber } from '../src/core/beat.mjs';
 import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
-import { reorderLine } from '../src/application/line-commands.mjs';
+import { deleteLine, reorderLine } from '../src/application/line-commands.mjs';
 import { agentTapNotes } from '../src/core/agent-chart.mjs';
 import { serializeChart } from '../src/core/chart.mjs';
 import { readZip } from '../src/platform/archive.mjs';
@@ -377,6 +377,65 @@ test('落谱前就在线上的同色假音符是用户自己的：不转正、�
   assert.deepEqual(session.chart.judgeLineList[1].notes.map(note => note.positionX), [50, 100]); assert.equal(onsets.draft, null);
 });
 
+test('分析中锁定落点判定线：落谱前核对线的身份，分析期间线被删除、调序、替换都报本地化错误且一个音符不落；线没变或只是内容被改照常落到锁定的线，多线模式一样', () => {
+  const key = 'audio-noteforge.s6d1b3e8', refused = { message: t(key) };
+  // 中英双语都有这条文案，不是回退出来的裸键。
+  assert.match(message('zh-CN', key), /判定线被删除、调序或替换/); assert.match(message('en-US', key), /deleted, reordered or replaced/i);
+  // 三条线各有一个音符，锁定第 index + 1 根（默认中间那条）。multi 开多线编辑，三条线都是多线目标。
+  const fixture = (multi = false, index = 1) => {
+    const session = new EditorSession(); session.addLine(); session.addLine();
+    for (const line of [0, 1, 2]) { session.selectLine(line); session.insertNotes([session.createNote(1, line, 50)]); }
+    session.selectLine(index); session.selection.clear();
+    if (multi) { session.setMultiLineEnabled(true); session.addMultiLine(0); session.addMultiLine(2); }
+    const onsets = new AudioOnsets({ getSession: () => session });
+    return { session, onsets, locked: onsets.lockTarget(index), counts: () => session.chart.judgeLineList.map(line => line.notes.length) };
+  };
+  const place = (f, options = {}) => f.onsets.applyPeaks([{ seconds: .5 }, { seconds: 1 }], { lineIndex: f.locked.lineIndex, locked: f.locked, xs: [100, 200], draft: true, ...options });
+  // 落谱必须被拒：草稿和正式落谱都报错，什么都不提交、不动草稿状态、每条线的音符数不变。
+  const refusedBoth = (f, before, tag) => {
+    const history = f.session.history.undoStack.length;
+    assert.throws(() => place(f), refused, tag); assert.throws(() => place(f, { draft: false }), refused, tag + '（正式落谱）');
+    assert.equal(Boolean(f.onsets.draft), false, tag); assert.equal(f.session.history.undoStack.length, history, tag); assert.deepEqual(f.counts(), before, tag);
+  };
+  const replaceLine = (f, line) => f.session.commit('replace', { ...f.session.chart, judgeLineList: f.session.chart.judgeLineList.map((current, index) => index === 1 ? line : current) });
+  for (const multi of [false, true]) {
+    const tag = multi ? '多线模式：' : '';
+    assert.deepEqual(fixture(multi).session.targetLineIndices, multi ? [1, 0, 2] : [1]);
+    // 线没变：落到锁定的第 2 根上，不碰别的线。
+    const kept = fixture(multi), formal = fixture(multi);
+    assert.equal(place(kept).added, 2, tag); assert.deepEqual(kept.counts(), [1, 3, 1], tag); assert.equal(kept.onsets.draft.lineIndex, 1, tag);
+    assert.equal(place(formal, { draft: false }).added, 2, tag); assert.deepEqual(formal.counts(), [1, 3, 1], tag); assert.equal(Boolean(formal.onsets.draft), false, tag);
+    // 分析期间只是改了这条线的内容（加音符）、或切到了别的线：还是同一条线，照常落到锁定的线上而不是当前选中的线。
+    const edited = fixture(multi); edited.session.insertNotes([edited.session.createNote(1, 4, 300)]); edited.session.selectLine(0);
+    assert.equal(place(edited).added, 2, tag); assert.deepEqual(edited.counts(), [1, 4, 1], tag + '线的内容变了也认得出');
+    // 删除：锁在中间时下标被顶上来的线占住，锁在最后时下标失效——修复前分别落到顶上来的线和当前选中的线。
+    const middle = fixture(multi); middle.session.commit('delete', deleteLine(middle.session.chart, 1)); refusedBoth(middle, [1, 1], tag + '删除锁定的线');
+    const last = fixture(multi, 2); last.session.selectLine(0); last.session.commit('delete', deleteLine(last.session.chart, 2)); refusedBoth(last, [1, 1], tag + '删除最后一根');
+    // 调序：第 1 根挪到第 2 根，下标 1 现在是另一条线。
+    const swapped = fixture(multi); swapped.session.commit('reorder', reorderLine(swapped.session.chart, 0, 1)); refusedBoth(swapped, [1, 1, 1], tag + '调序');
+    // 替换：换成内容一样的克隆，或换成一条新线。
+    const cloned = fixture(multi); replaceLine(cloned, structuredClone(cloned.session.chart.judgeLineList[1])); refusedBoth(cloned, [1, 1, 1], tag + '替换成克隆');
+    const fresh = fixture(multi); replaceLine(fresh, fresh.session.createLine('replacement')); refusedBoth(fresh, [1, 0, 1], tag + '替换成新线');
+  }
+  assert.throws(() => fixture().onsets.lockTarget(3), { message: t('audio-noteforge.s9a1d4e6') }, '没有这条线就不能锁定');
+  // 核对在弃用旧草稿之前：落谱被拒时放在别的线上的草稿原样留着。
+  const elsewhere = fixture(false, 2); assert.equal(elsewhere.onsets.applyPeaks([{ seconds: .25 }], { lineIndex: 0, xs: [80], draft: true }).added, 1);
+  const record = elsewhere.onsets.draft; elsewhere.session.commit('delete', deleteLine(elsewhere.session.chart, 2));
+  assert.throws(() => place(elsewhere), refused, '别处有草稿时同样拒绝'); assert.equal(elsewhere.onsets.draft, record, '被拒不弃用已有草稿'); assert.deepEqual(elsewhere.counts(), [2, 1], '草稿音符一个不少');
+  // 标记挂在 Symbol 键上：克隆和序列化都不带走，谱面文件里不会多出任何字段。
+  const tagged = fixture().session.chart.judgeLineList[1];
+  assert.equal(Object.getOwnPropertySymbols(tagged).length, 1); assert.equal(Object.getOwnPropertySymbols(structuredClone(tagged)).length, 0); assert.equal(serializeChart(fixture().session.chart).includes('noteforge'), false);
+  // 谱里残留的线 id（联机、超大谱留下来的）唯一时凭 id 认线，整谱克隆把标记丢了也照常落。
+  const identified = fixture(); identified.session.commit('ids', { ...identified.session.chart, judgeLineList: identified.session.chart.judgeLineList.map((line, index) => ({ ...line, _rpenLargeLine: `line-${index}` })) });
+  const locked = identified.onsets.lockTarget(1); identified.session.commit('clone', structuredClone(identified.session.chart));
+  assert.equal(identified.onsets.applyPeaks([{ seconds: .5 }], { lineIndex: 1, locked, xs: [100], draft: true }).added, 1); assert.deepEqual(identified.counts(), [1, 2, 1]);
+  // id 不唯一（普通谱面里复制线会连 id 一起复制）就不信 id，仍凭标记：调序后同 id 的副本顶上来也要报错。
+  const duplicated = fixture(), [first, second, third] = duplicated.session.chart.judgeLineList; first._rpenLargeLine = second._rpenLargeLine = 'dup';
+  duplicated.session.commit('ids', { ...duplicated.session.chart, judgeLineList: [first, second, third] });
+  const stale = duplicated.onsets.lockTarget(1); duplicated.session.commit('reorder', reorderLine(duplicated.session.chart, 0, 1));
+  assert.throws(() => duplicated.onsets.applyPeaks([{ seconds: .5 }], { lineIndex: 1, locked: stale, xs: [100], draft: true }), refused, '线 id 重复时调序'); assert.deepEqual(duplicated.counts(), [1, 1, 1]);
+});
+
 test('草稿标记挂在不落盘的地方：序列化和 structuredClone 都不带走它，也不多出任何字符串字段；共享落谱 helper 的非草稿路径不给音符挂东西', () => {
   const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
   onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, xs: [100], draft: true });
@@ -546,6 +605,25 @@ test('超大谱正忙时 session.commit 返回 false：落谱抛本地化错误�
   assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null); assert.deepEqual(errors, []);
 });
 
+test('超大谱：锁定的判定线凭线 id 认，换页把线对象全换了也照常落；锁定的线在工程里被删掉后落谱报本地化错误、不发编辑', async () => {
+  const { session, editor, document, onsets, errors } = await largeFixture(), key = 'audio-noteforge.s6d1b3e8';
+  // 工程里再加一条线，好把锁定的那条删掉。
+  document.header.judgeLineList.push({ ...structuredClone(document.header.judgeLineList[0]), _rpenLargeLine: 'line-1' }); document.rows.push([]); await editor.refresh();
+  assert.equal(session.chart.judgeLineList.length, 2);
+  const locked = onsets.lockTarget(0), before = session.chart.judgeLineList[0];
+  // 换页会重建全部线对象，对象引用对不上，身份靠 _rpenLargeLine。
+  await editor.refresh(); assert.notEqual(session.chart.judgeLineList[0], before);
+  assert.equal(onsets.applyPeaks([{ seconds: 4 }], { lineIndex: 0, locked, xs: [300], draft: true }).added, 1); await editor.flush();
+  assert.deepEqual(draftNotes(session).map(note => note.positionX), [300]); assert.equal(onsets.draft.lineIndex, 0);
+  // 锁定的线在工程里被删掉：换页后顶到下标 0 的是另一条线，草稿和正式落谱都不能落上去。
+  const gone = onsets.lockTarget(0), edits = document.edits.length;
+  document.header.judgeLineList.shift(); document.rows.shift(); await editor.refresh();
+  assert.equal(session.chart.judgeLineList[0]._rpenLargeLine, 'line-1');
+  assert.throws(() => onsets.applyPeaks([{ seconds: 6 }], { lineIndex: 0, locked: gone, xs: [400], draft: true }), { message: t(key) });
+  assert.throws(() => onsets.applyPeaks([{ seconds: 6 }], { lineIndex: 0, locked: gone, xs: [400] }), { message: t(key) }, '正式落谱');
+  assert.equal(document.edits.length, edits, '被拒的落谱不发给工作线程'); assert.deepEqual(errors, []);
+});
+
 // 假 DOM：只够驱动真实的导出对话框。dialog.mjs 加载时就缓存 #modal 等节点，所以要先装好 document 再动态 import。
 class FakeElement {
   constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; this.hidden = false; this.disabled = false; this.checked = false; this.value = ''; this.open = false; }
@@ -674,6 +752,24 @@ test('非联机会话的草稿路径保持原样：预览落草稿、保留、�
   assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null);
   assert.equal(onsets.applyPeaks([{ seconds: 1 }, { seconds: 1.5 }], { lineIndex: 0, xs: [300, 400], draft: true }).added, 2);
   assert.equal(onsets.discardDraft(), 2); assert.deepEqual(draftNotes(session).map(note => note.positionX), [100, 200]); assert.equal(onsets.draft, null);
+});
+
+test('联机房间里锁定的判定线凭 _rpeCollabId 认：协作提交把改过的线换成新对象后照常落；锁定的线被删掉后落谱报本地化错误、不广播', () => {
+  const { host, edits } = collaborationRoom(), key = 'audio-noteforge.s6d1b3e8';
+  host.session.addLine(); host.session.selectLine(1); host.session.insertNotes([host.session.createNote(1, 0, 60)]); host.session.selectLine(0);
+  assert.equal(typeof host.session.chart.judgeLineList[0]._rpeCollabId, 'string');
+  const locked = host.onsets.lockTarget(0), before = host.session.chart.judgeLineList[0];
+  // 协作提交走 identifyChart 克隆：改过的线换成新对象，id 不变。
+  host.session.insertNotes([host.session.createNote(1, 0, 50)]);
+  assert.notEqual(host.session.chart.judgeLineList[0], before); assert.equal(host.session.chart.judgeLineList[0]._rpeCollabId, locked.key);
+  assert.equal(host.onsets.applyPeaks([{ seconds: .5 }], { lineIndex: 0, locked, xs: [100] }).added, 1);
+  // 锁定的线被删掉：下标 0 换成另一条线。
+  const gone = host.onsets.lockTarget(0);
+  host.session.commit('delete', deleteLine(host.session.chart, 0));
+  assert.equal(host.session.chart.judgeLineList.length, 1);
+  const sent = edits().filter(entry => entry.id === 'host').length;
+  assert.throws(() => host.onsets.applyPeaks([{ seconds: 1 }], { lineIndex: 0, locked: gone, xs: [200] }), { message: t(key) });
+  assert.equal(edits().filter(entry => entry.id === 'host').length, sent, '被拒的落谱不广播'); assert.deepEqual(host.session.chart.judgeLineList[0].notes.map(note => note.positionX), [60]);
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

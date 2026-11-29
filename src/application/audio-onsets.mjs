@@ -51,6 +51,12 @@ const pickDraft = (records, chart, lineOf, current) => {
   return best?.record ?? null;
 };
 
+// 分析中锁定的判定线的身份（lockTarget 记、placePeaks 凭句柄核对）。联机谱面的线带 _rpeCollabId、超大谱的带 _rpenLargeLine，整谱克隆、换页后仍在，
+// 但要谱内唯一才可信（普通谱面里复制线会连 id 一起复制）。普通谱面的线没有 id，对象引用也不可靠（编辑器改线都是 { ...line } 展开），
+// 所以锁定时在线对象上打 LINE 标记：展开会带上它，线被删除或被别的线顶替后才消失。structuredClone 和 JSON 不带 Symbol，标记进不了谱面文件。
+const LINE = Symbol('noteforge-line'), LINE_IDS = ['_rpeCollabId', '_rpenLargeLine'];
+const lockedIn = (chart, locked) => { const line = chart?.judgeLineList?.[locked.lineIndex]; return Boolean(line) && (locked.id ? line[locked.id] === locked.key : (line[LINE] ?? line) === locked.key); };
+
 export class AudioOnsets extends EventTarget {
   constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; this.drafts = new WeakMap(); this.draftLines = new WeakMap(); this.watched = new WeakSet(); this.settling = false; }
   changed() { this.dispatchEvent(new Event('change')); }
@@ -158,13 +164,23 @@ export class AudioOnsets extends EventTarget {
     if (session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart) === false) throw Error(t('audio-noteforge.s28a7e3f'));
     if (record) { this.remember(session, record); this.draft = record; }
   }
+  // 分析开始时锁定目标判定线：记下它的身份，落谱时把句柄带回来（placePeaks 的 locked）核对。
+  lockTarget(lineIndex) {
+    const lines = this.getSession?.()?.chart?.judgeLineList ?? [], line = lines[lineIndex];
+    if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
+    const id = LINE_IDS.find(name => line[name] != null && lines.filter(other => other?.[name] === line[name]).length === 1);
+    if (!id) line[LINE] ??= Symbol('noteforge-lock');
+    return { lineIndex, id, key: id ? line[id] : line[LINE] };
+  }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
   applyPeaks(peaks, options) { return this.settled(() => this.placePeaks(peaks, options)); }
-  placePeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation, snap = false, dropNegative = false } = {}) {
+  placePeaks(peaks, { positionX = 0, xs, lineIndex, locked = null, draft = false, generation, snap = false, dropNegative = false } = {}) {
     if (generation !== undefined && generation !== this.generation) throw Error(t('audio-noteforge.s4c7a2e1'));
     // 联机房间里不落草稿。草稿只靠本机记录认（音符上的标记、this.drafts），而联机时 session.commit 走协作提交：标记随 identifyChart 的克隆丢掉，
     // 橙色 isFake 音符被当成普通 edit 广播给其他成员；他们没有这份记录，保存和导出都剔除不了。放在弃用旧草稿之前，已有的草稿才不会被连带弃用并广播出去。
     if (draft && this.getSession?.()?.collaboration) throw Error(t('audio-noteforge.s7144ca0'));
+    // 分析期间锁定的判定线：落谱前核对还是那一条、还在原来的位置。对不上（被删除、调序、替换）就报错，旧草稿也不动，不能拿旧下标落到现在的线上。
+    if (locked && !lockedIn(this.getSession?.()?.chart, locked)) throw Error(t('audio-noteforge.s6d1b3e8'));
     if (draft && this.draft) this.discardDraft();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;

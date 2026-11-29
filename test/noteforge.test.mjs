@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { LocalNoteforge } from '../src/platform/noteforge.mjs';
 import { AudioOnsetsPanel } from '../src/ui/audio-onsets.mjs';
+import { AudioOnsets } from '../src/application/audio-onsets.mjs';
 import { EditorSession } from '../src/application/session.mjs';
+import { deleteLine, reorderLine } from '../src/application/line-commands.mjs';
 import { message, setLocale, t } from '../src/i18n.mjs';
 
 const buffer = (seconds = 1) => { const length = Math.round(seconds * 8000), data = new Float32Array(length); return { duration: seconds, length, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => data }; };
@@ -132,7 +134,7 @@ function stuckSources() {
 }
 function stubOnsets(overrides = {}) {
   const onsets = new EventTarget();
-  return Object.assign(onsets, { options: { detector: 'noteforge', noteforgeLevel: 4, noteforgeSamples: 1, noteforgeMaxChord: 1, noteforgeRangeUnit: 'seconds', noteforgeStart: 0, noteforgeEnd: 0, minGap: .02, minConfidence: .35 }, generation: 0, busy: false, progress: null, detector: {}, mapper: {}, configure() {}, getSession: () => null, changed() {}, cancel() {}, analyze: async () => ({ peaks: [] }), applyPeaks: () => ({ added: 1, skipped: 0 }), placementXs: () => [] }, overrides);
+  return Object.assign(onsets, { options: { detector: 'noteforge', noteforgeLevel: 4, noteforgeSamples: 1, noteforgeMaxChord: 1, noteforgeRangeUnit: 'seconds', noteforgeStart: 0, noteforgeEnd: 0, minGap: .02, minConfidence: .35 }, generation: 0, busy: false, progress: null, detector: {}, mapper: {}, configure() {}, getSession: () => null, changed() {}, cancel() {}, lockTarget: () => ({}), analyze: async () => ({ peaks: [] }), applyPeaks: () => ({ added: 1, skipped: 0 }), placementXs: () => [] }, overrides);
 }
 const buttonsWith = (panel, ...labels) => elements(panel.host).filter(element => element.tag === 'button' && labels.includes(element.textContent));
 
@@ -284,4 +286,44 @@ test('NoteForge 面板清理特征缓存期间“预览/生成”和清理按钮
   finishClear({ ok: true, bytes: 3.5 * 1024 ** 2, files: 2 }); await again;
   assert.equal(panel.cleaningCache, false); assert.equal(keep().disabled, false); assert.equal(clear().disabled, true, '缓存已清空：清理按钮按既有规则禁用');
   assert.equal(panel.statusText, t('audio-noteforge.saddeb9b', { p0: '3.5' })); assert.equal(notices.length, 1);
+});
+
+test('NoteForge 面板分析中锁定落点判定线：分析期间这条线被删除、调序或替换时预览以本地化错误结束且一个音符不落；线没变时草稿落到锁定的线上', async context => {
+  fakeDom(context);
+  const key = 'audio-noteforge.s6d1b3e8', refused = { message: t(key) }, notes = [{ time_ms: 500, end_ms: 500, type: 'tap' }];
+  const sources = { original: {}, revision: 1, selectedIds: ['original'], getAudio: () => ({ time: 0 }), range: () => ({ startSeconds: 0, endSeconds: 10 }), isCurrent: () => true,
+    resolveForAnalysis: async () => ({ id: 'original', buffer: buffer(10) }) };
+  // 真实的 EditorSession + AudioOnsets，只把模型换成假的：三条线各有一个音符，当前选中的是第 2 根。模型卡到 begun，等测试改完谱面（during）才返回。
+  const preview = async (during, apply = false) => {
+    const session = new EditorSession(); session.addLine(); session.addLine();
+    for (const line of [0, 1, 2]) { session.selectLine(line); session.insertNotes([session.createNote(1, line, 50)]); }
+    session.selectLine(1); session.selection.clear();
+    const begun = deferred(), release = deferred();
+    const onsets = new AudioOnsets({ getSession: () => session, noteforge: { analyze: () => { begun.resolve(); return release.promise.then(() => { during(session); return { notes }; }); } } });
+    onsets.configure({ detector: 'noteforge' });
+    const panel = new AudioOnsetsPanel(onsets, sources, () => {});
+    return { session, onsets, panel, begun, release, notes: () => session.chart.judgeLineList.map(line => line.notes.map(note => note.positionX)) };
+  };
+  const replace = (session, line) => session.commit('replace', { ...session.chart, judgeLineList: session.chart.judgeLineList.map((current, index) => index === 1 ? line : current) });
+  // 删除：模型还在跑的时候把锁定的线删掉。修复前下标 1 被顶上来的线占住，草稿静默落到那条线上。
+  const deleted = await preview(session => session.commit('delete', deleteLine(session.chart, 1)));
+  const pending = deleted.panel.analyze({ apply: false }); await deleted.begun.promise;
+  assert.equal(deleted.panel.targetLineIndex, 1, '分析中显示锁定的线');
+  deleted.release.resolve(); await assert.rejects(pending, refused);
+  assert.deepEqual(deleted.notes(), [[50], [50]], '一个音符不落'); assert.equal(Boolean(deleted.onsets.draft), false); assert.equal(deleted.panel.pending, false); assert.equal(deleted.panel.targetLineIndex, null, '结束后解除锁定');
+  // 调序、替换成内容一样的克隆：同样报错不落。
+  for (const [during, expected] of [
+    [session => session.commit('reorder', reorderLine(session.chart, 0, 1)), [[50], [50], [50]]],
+    [session => replace(session, structuredClone(session.chart.judgeLineList[1])), [[50], [50], [50]]],
+  ]) {
+    const run = await preview(during); const task = run.panel.analyze({ apply: false }); await run.begun.promise; run.release.resolve();
+    await assert.rejects(task, refused); assert.deepEqual(run.notes(), expected); assert.equal(Boolean(run.onsets.draft), false); assert.equal(run.panel.pending, false); assert.equal(run.panel.targetLineIndex, null);
+  }
+  // 线没变：落到锁定的第 2 根上（不是分析期间切过去的线），预览（草稿）和生成（正式落谱）都一样。
+  for (const apply of [false, true]) {
+    const run = await preview(() => {}, apply); const task = run.panel.analyze({ apply }); await run.begun.promise;
+    run.session.selectLine(0); run.release.resolve(); await task;
+    assert.deepEqual(run.notes(), [[50], [50, 0], [50]], `apply=${apply}`); assert.equal(run.panel.pending, false); assert.equal(run.panel.targetLineIndex, null);
+    assert.equal(run.panel.statusText, t(apply ? 'audio-noteforge.s1c9f5a3' : 'audio-noteforge.s4d8b2f6', apply ? { p0: 1, p1: 0 } : { p0: 1 }));
+  }
 });

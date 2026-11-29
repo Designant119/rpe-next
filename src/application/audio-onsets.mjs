@@ -132,7 +132,8 @@ export class AudioOnsets extends EventTarget {
       if (this.settling || this.draftTask || (this.draft && this.draft.session !== session)) return;
       // 先按变化前的谱面记下“草稿不在的线上”的假音符，再对账：这次变化若正好把草稿移到或粘贴到那条线上，线上原有的假音符已被记成用户自己的。
       if (this.draft) this.rememberOwn(this.draft, previous);
-      const found = this.pickDraft(this.drafts.get(session) ?? [], chart);
+      // 谱面里连一个假音符都没有时，任何草稿记录都不可能落在这里：直接跳过全部旧档案，不逐条扫描。
+      const found = this.scan(chart).fakes.length ? this.pickDraft(this.drafts.get(session) ?? [], chart) : null;
       if (found === this.draft) return;
       this.draft = found; this.preview = null; this.changed();
     });
@@ -165,7 +166,8 @@ export class AudioOnsets extends EventTarget {
   // 其余线上只认带标记的音符（移线、粘贴时标记跟着音符走），以及当前草稿按值对得上的音符（超大谱换页、整谱克隆丢了标记之后的移线）；
   // 已结束的记录不在别的线上按值认，免得凭一处碰巧同值的假音符复活、把那条线上的假音符从保存快照里滤掉。
   draftSpots(record, chart) {
-    const home = this.draftLine(record, chart), current = record === this.draft, wanted = record.notes.slice(), entries = this.scan(chart).fakes;
+    const scan = this.scan(chart); if (!scan.fakes.length) return null;
+    const home = this.draftLine(record, chart), current = record === this.draft, wanted = record.notes.slice(), entries = scan.fakes;
     const lines = []; let marked = 0, value = 0;
     const visit = (lineIndex, fakes, continued, values) => {
       const found = draftMembers(record, fakes, continued, wanted, values); if (!found) return;
@@ -175,8 +177,9 @@ export class AudioOnsets extends EventTarget {
     for (const [lineIndex, fakes] of entries) if (lineIndex !== home) visit(lineIndex, fakes, false, current);
     return lines.length ? { lines, marked, value } : null;
   }
-  // 多份草稿记录里找当前在谱面上的那份（各记录看自己的落点）。
+  // 多份草稿记录里找当前在谱面上的那份（各记录看自己的落点）。谱面没有假音符时直接返回，不翻旧档案。
   pickDraft(records, chart) {
+    if (!this.scan(chart).fakes.length) return null;
     let best = null;
     for (const record of records) {
       const found = this.draftSpots(record, chart); if (!found) continue;
@@ -336,7 +339,7 @@ export class AudioOnsets extends EventTarget {
   // 登记的全部草稿记录，把仍在谱面里的 isFake 草稿音符一律滤掉（草稿跨了几条线就滤几条线）；只替换有草稿的判定线，其他对象保持原样。
   chartWithoutDraft(chart) {
     const records = this.drafts.get(this.getSession?.());
-    if (!chart?.judgeLineList || !records?.length) return chart;
+    if (!chart?.judgeLineList || !records?.length || !this.scan(chart).fakes.length) return chart;
     const judgeLineList = chart.judgeLineList.slice(); let removed = 0;
     for (const record of records) {
       for (const [lineIndex, found] of this.draftSpots(record, chart)?.lines ?? []) {

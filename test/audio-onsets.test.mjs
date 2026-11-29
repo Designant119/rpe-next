@@ -331,6 +331,22 @@ test('草稿随会话历史变化同步：撤销生成本身入口消失、重�
   assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '换谱后不再按旧记录过滤');
 });
 
+test('谱面没有假音符时直接跳过全部草稿档案，不逐条对账', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  for (let index = 0; index < 70; index++) {
+    onsets.applyPeaks([{ seconds: index * .5 }], { lineIndex: 0, draft: true });
+    assert.equal(onsets.keepDraft(), 1);
+  }
+  const records = onsets.drafts.get(session);
+  assert.equal(records.length, 64, '旧档案仍按上限保留');
+  assert.equal(draftNotes(session).some(isFake), false, '草稿全部转正');
+  let scans = 0; const pick = onsets.pickDraft;
+  onsets.pickDraft = (...args) => { scans++; return pick.apply(onsets, args); };
+  session.commit('clone', structuredClone(session.chart));
+  assert.equal(scans, 0, '没有假音符时不翻旧档案');
+  assert.equal(onsets.chartWithoutDraft(session.chart), session.chart);
+});
+
 test('草稿音符被编辑（镜像、位移、改键型、拖动）后仍跟着草稿：保留时全部转成正式音符，编辑结果原样留下，保存快照不剩假音符', () => {
   const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
   onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });

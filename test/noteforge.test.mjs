@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { LocalNoteforge } from '../src/platform/noteforge.mjs';
 import { AudioOnsetsPanel } from '../src/ui/audio-onsets.mjs';
+import { EditorSession } from '../src/application/session.mjs';
 import { t } from '../src/i18n.mjs';
 
 const buffer = (seconds = 1) => { const length = Math.round(seconds * 8000), data = new Float32Array(length); return { duration: seconds, length, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => data }; };
@@ -181,6 +182,24 @@ test('其他采音方式的“预览”按钮在解析阶段也显示“取消�
   assert.equal(panel.statusText, t('agent-commands.sb5b228a')); assert.equal(stuck.pending[0].signal.aborted, true);
   stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running;
   assert.equal(panel.pending, false);
+});
+
+test('联机房间里点“预览”在解析音源之前就被拒绝：显示本地化报错、不进入 pending、不解析音源也不落谱；非联机会话照常走到落谱', async context => {
+  fakeDom(context);
+  const stuck = stuckSources(), session = new EditorSession(), onsets = stubOnsets({ getSession: () => session }); let placed = 0; onsets.applyPeaks = () => { placed++; return { added: 1, skipped: 0 }; };
+  const notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
+  // 联机状态以 session.collaboration 标识；这里只需要它是真值，真实的协作客户端见 audio-onsets.test.mjs。
+  session.collaboration = {};
+  const [preview] = buttonsWith(panel, t('audio-noteforge.s7c1e9a4')); assert.ok(preview, 'NoteForge 面板应有“预览”按钮');
+  await preview.onclick();
+  assert.equal(panel.statusText, t('audio-noteforge.s7144ca0')); assert.deepEqual(notices, [[t('audio-noteforge.s7144ca0'), 'error']]);
+  assert.equal(stuck.pending.length, 0, '联机时不解析音源、不跑模型'); assert.equal(panel.pending, false); assert.equal(Boolean(panel.resolving), false, '不留令牌'); assert.equal(placed, 0);
+  // 离开房间后：同一个面板照常解析音源并落草稿。
+  session.collaboration = null;
+  const running = panel.analyze({ apply: false });
+  assert.equal(panel.pending, true); assert.equal(stuck.pending.length, 1, '非联机会话照常开始解析');
+  stuck.pending[0].resolve({ id: 'original', buffer: { duration: 10 } }); await running;
+  assert.equal(placed, 1); assert.equal(panel.statusText, t('audio-noteforge.s4d8b2f6', { p0: 1 })); assert.equal(panel.pending, false); assert.equal(notices.length, 1);
 });
 
 // 桌面桥上带 cache 的假环境：calls 记下每次调用，clearResult 决定清理的返回。

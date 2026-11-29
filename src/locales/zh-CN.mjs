@@ -4286,6 +4286,7 @@ export default {
     'audio-noteforge.s4c7a2e1': "谱面已切换，本次草稿已作废",
     'audio-noteforge.s7e3d9b1': "已保留 {p0} 个音符",
     'audio-noteforge.s28a7e3f': "超大谱工程正在处理上一次修改，本次没有提交，请稍后再试",
+    'audio-noteforge.s7144ca0': "联机房间内不能生成采音草稿：草稿只记在本机，同步给其他成员会变成不判定的假音符。请离开房间后再预览。",
     'audio-noteforge.s6e8b2d4': "生成 Tap 到当前线",
     'audio-noteforge.s3d1a7e5': "先预览一批候选再生音符",
     'audio-noteforge.s1c9f5a3': "已落 {p0} 个 Tap，跳过 {p1} 个",

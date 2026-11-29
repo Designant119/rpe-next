@@ -162,6 +162,9 @@ export class AudioOnsets extends EventTarget {
   applyPeaks(peaks, options) { return this.settled(() => this.placePeaks(peaks, options)); }
   placePeaks(peaks, { positionX = 0, xs, lineIndex, draft = false, generation, snap = false, dropNegative = false } = {}) {
     if (generation !== undefined && generation !== this.generation) throw Error(t('audio-noteforge.s4c7a2e1'));
+    // 联机房间里不落草稿。草稿只靠本机记录认（音符上的标记、this.drafts），而联机时 session.commit 走协作提交：标记随 identifyChart 的克隆丢掉，
+    // 橙色 isFake 音符被当成普通 edit 广播给其他成员；他们没有这份记录，保存和导出都剔除不了。放在弃用旧草稿之前，已有的草稿才不会被连带弃用并广播出去。
+    if (draft && this.getSession?.()?.collaboration) throw Error(t('audio-noteforge.s7144ca0'));
     if (draft && this.draft) this.discardDraft();
     const session = this.getSession?.(); if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
     const target = Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < (session.chart.judgeLineList?.length ?? 0) ? lineIndex : session.lineIndex;

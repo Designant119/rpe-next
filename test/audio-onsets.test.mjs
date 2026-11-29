@@ -10,12 +10,13 @@ import { selectOnsetPeaks, estimateOnsetBpms } from '../src/core/audio-onsets.mj
 import { AudioOnsets } from '../src/application/audio-onsets.mjs';
 import { ManualSaveQueue } from '../src/application/manual-save.mjs';
 import { ProjectEditClock } from '../src/platform/project-edit-clock.mjs';
-import { t } from '../src/i18n.mjs';
+import { message, t } from '../src/i18n.mjs';
 import { noteforgePlacementXs, placeNoteforgeNotes, selectNoteforgePeaks } from '../src/core/noteforge.mjs';
 import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
 import { EditorSession } from '../src/application/session.mjs';
+import { CollaborationClient } from '../src/application/collaboration-client.mjs';
 import { LargeChartEditor } from '../src/application/large-chart-editor.mjs';
 import { beatValue, fromNumber } from '../src/core/beat.mjs';
 import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
@@ -612,6 +613,67 @@ test('导出与手动保存同一套草稿语义：落草稿后不点保留直�
   const plain = await exportAs(conflictExport, 'rpe:json');
   assert.equal(keeps(), 2); assert.equal(notices.length, 2); assert.equal(plain.chart.judgeLineList[0].notes.length, 5);
   assert.equal((await exportAs(() => showExportDialog(session.chart, new Map(), 'chart.json', () => {}), 'next:json')).chart.judgeLineList[0].notes.length, 5);
+});
+
+// 联机夹具：房间里的成员各持真实的 EditorSession / AudioOnsets / CollaborationClient，只把传输层换成内存里的中继。
+// 中继扮演服务器：记下成员发出的每条消息，给每次 edit 递增 revision 并复制一份转发给房间里的每个成员（发送者收到回执后出队，
+// 其他成员据此应用变更）；复制会丢掉 Symbol 标记，和线上走 JSON 一样。
+const collaborationRoom = () => {
+  const sent = [], members = []; let revision = 0;
+  const roster = () => members.map(member => ({ id: member.id, name: member.id, online: true }));
+  const enter = (id, invitation = null) => {
+    const session = new EditorSession(), notices = [];
+    class Transport extends EventTarget {
+      connected = true; hello = null;
+      connect(server, hello) { this.hello = hello; }
+      send(message) { sent.push({ id, message }); if (message.type !== 'edit') return; for (const peer of members) peer.transport.dispatchEvent(new CustomEvent('message', { detail: { ...structuredClone(message), id, revision: ++revision, stats: {} } })); }
+      close() {}
+    }
+    const transport = new Transport(), client = new CollaborationClient(transport, { session: () => session, receiveChart: () => {}, notify: (...args) => notices.push(args) });
+    const member = { id, session, transport, client, notices, onsets: new AudioOnsets({ getSession: () => session }) };
+    members.push(member); client.connect('ws://room', { name: id, color: '#64dba5' }, invitation);
+    // 服务器欢迎：房主拿到自己刚登记的谱面，后来者拿到房间的谱面。
+    const chart = invitation ? structuredClone(members[0].client.authoritative) : transport.hello.chart;
+    for (const peer of members) peer.client.message({ type: 'members', members: roster() });
+    client.message({ type: 'welcome', id, host: 'host', chart, revision, room: 'r', invite: 't', members: roster(), locks: [], chat: [] });
+    return member;
+  };
+  const host = enter('host'), guest = enter('guest', { room: 'r', token: 't' });
+  return { host, guest, edits: () => sent.filter(entry => entry.message.type === 'edit') };
+};
+
+test('联机房间里禁止预览落草稿：落谱被本地化报错拒绝、不发任何编辑，其他成员的谱面和保存导出里没有 isFake 假音符；正式落谱照常同步，离开房间后草稿恢复', () => {
+  const { host, guest, edits } = collaborationRoom(), peaks = [{ seconds: 0 }, { seconds: .5 }], xs = [100, 200], key = 'audio-noteforge.s7144ca0';
+  assert.equal(host.client.ready && guest.client.ready, true); assert.equal(host.session.collaboration, host.client);
+  // 中英双语都有这条文案，不是回退出来的裸键。
+  assert.match(message('zh-CN', key), /联机房间/); assert.match(message('en-US', key), /collaboration room/i);
+  const refused = { message: t(key) }, drafts = () => [host, guest].map(member => member.onsets.draft), before = drafts();
+  // 修复前：草稿经 session.commit 走协作提交，当成普通 edit 广播；另一位成员的谱面上出现橙色 isFake 音符，他那边没有草稿记录，保存和导出都不会剔除。
+  assert.throws(() => host.onsets.applyPeaks(peaks, { lineIndex: 0, xs, draft: true }), refused);
+  assert.throws(() => guest.onsets.applyPeaks(peaks, { lineIndex: 0, xs, draft: true }), refused, '任一成员都一样');
+  assert.deepEqual(edits(), [], '被拒的落草稿不产生任何协作广播'); assert.deepEqual(drafts(), before, '被拒不改动草稿状态');
+  for (const { session } of [host, guest]) {
+    assert.deepEqual(session.chart.judgeLineList[0].notes, [], '自己的谱面上也不留草稿');
+    assert.equal(/"isFake":1/.test(serializeChart(session.chart)), false, '保存/导出的谱面不含假音符');
+  }
+  // 中继是通的：不带草稿的落谱照常作为普通编辑同步给另一位成员。
+  assert.equal(host.onsets.applyPeaks(peaks, { lineIndex: 0, xs }).added, 2); assert.equal(edits().length, 1);
+  assert.deepEqual(guest.session.chart.judgeLineList[0].notes.map(note => [note.positionX, Number(note.isFake)]), [[100, 0], [200, 0]], '正式音符正常同步');
+  // 离开房间后不再是联机会话：草稿照常可落、可保留。
+  host.client.leave(); assert.equal(host.session.collaboration, null);
+  assert.equal(host.onsets.applyPeaks([{ seconds: 1 }, { seconds: 1.5 }], { lineIndex: 0, xs: [300, 400], draft: true }).added, 2);
+  assert.equal(draftNotes(host.session).slice(2).every(isFake), true); assert.equal(host.onsets.keepDraft(), 2); assert.equal(draftNotes(host.session).every(formal), true);
+  assert.deepEqual([host, guest].map(member => member.notices.filter(([, level]) => level === 'error')), [[], []], '联机双方都没有报错');
+});
+
+test('非联机会话的草稿路径保持原样：预览落草稿、保留、再落一份、弃用都照常', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  assert.equal(session.collaboration, undefined);
+  assert.equal(onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, xs: [100, 200], draft: true }).added, 2);
+  assert.equal(onsets.draft?.notes.length, 2); assert.equal(draftNotes(session).every(isFake), true); assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0);
+  assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null);
+  assert.equal(onsets.applyPeaks([{ seconds: 1 }, { seconds: 1.5 }], { lineIndex: 0, xs: [300, 400], draft: true }).added, 2);
+  assert.equal(onsets.discardDraft(), 2); assert.deepEqual(draftNotes(session).map(note => note.positionX), [100, 200]); assert.equal(onsets.draft, null);
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

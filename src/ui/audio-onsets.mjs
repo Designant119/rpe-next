@@ -63,6 +63,8 @@ export class AudioOnsetsPanel {
   }
   async analyze({ apply = true } = {}) {
     if (this.onsets.busy || this.pending) { this.cancel(); return; }
+    // 联机房间里不落草稿（见 AudioOnsets.placePeaks）：在解析音源、跑模型之前就拒绝，别让用户白等几分钟。
+    if (!apply && this.onsets.getSession?.()?.collaboration) throw Error(t('audio-noteforge.s7144ca0'));
     // resolving 兼作这次采音的令牌：只有仍持有令牌的流程才能改 pending 和收尾。
     const controller = this.resolving = new AbortController();
     this.pending = true; this.render();

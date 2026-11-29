@@ -4292,6 +4292,7 @@ export default {
     'audio-noteforge.s4c7a2e1': "The chart changed and this draft was discarded",
     'audio-noteforge.s7e3d9b1': "Kept {p0} notes",
     'audio-noteforge.s28a7e3f': "The large chart is still applying the previous change, so nothing was submitted. Try again in a moment.",
+    'audio-noteforge.s7144ca0': "Can't generate onset drafts in a collaboration room: drafts are only tracked on this machine and would reach other members as non-judging fake notes. Leave the room to preview.",
     'audio-noteforge.s6e8b2d4': "Insert Taps on this line",
     'audio-noteforge.s3d1a7e5': "Preview candidates before inserting notes",
     'audio-noteforge.s1c9f5a3': "Inserted {p0} Taps, skipped {p1}",

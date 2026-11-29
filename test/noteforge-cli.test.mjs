@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 const require = createRequire(import.meta.url);
-const { locateRoot, noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
+const { locateRoot, noteforgeArgs, runNoteforge, closeAll, sweepStale, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
+const { installShutdown } = require('../desktop/shutdown.cjs');
 
 // 假的 NoteForge 目录和 Python：脚本只认 --audio、--out-dir 和 --features-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
 // 传入 script 可以整段替换 echo pid 之后的部分，用来控制输出的分块和退出码。
@@ -277,4 +278,93 @@ test('桌面 NoteForge 特征缓存键带模型 size+mtime：模型原地升级�
   assert.notEqual(fourth, third, 'mert2-source 从文件变成目录');
   const before = await stat(mert); await writeFile(join(mert, 'model.bin'), 'bb'); await utimes(mert, before.atime, before.mtime);
   assert.notEqual(await run('nf-key-6'), fourth, '目录里的文件变了、目录 mtime 没变');
+});
+
+// 假的 Electron app：quit 每调用一次记一笔 events，并发一次 before-quit；被 preventDefault 就算这次没退成。
+const fakeApp = events => {
+  const listeners = new Map();
+  return {
+    on(name, listener) { listeners.set(name, [...listeners.get(name) ?? [], listener]); },
+    emit(name) { for (const listener of listeners.get(name) ?? []) listener(); },
+    quit() { events.push('quit'); const event = { prevented: false, preventDefault() { this.prevented = true; } }; for (const listener of listeners.get('before-quit') ?? []) listener(event); return event; },
+  };
+};
+// 等微任务全部跑完。
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('桌面 NoteForge 关窗退出：窗口还在时只关窗、不动任务；窗口关掉后等 closeAll 杀掉 Python、删掉临时目录才真正 quit', async context => {
+  const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun), events = [];
+  // cleaned 在任务真正收尾（Python 退出、临时目录删掉）之后才记，用它的先后证明 quit 排在清理完成之后。
+  const failure = runNoteforge({ ...payload, id: 'nf-quit' }, child.onProgress).catch(error => error).finally(() => events.push('cleaned'));
+  await begun.promise;
+  const app = fakeApp(events), win = { gone: false, closed: 0, isDestroyed() { return this.gone; }, close() { this.closed++; } };
+  installShutdown({ app, window: () => win, started: () => true, release: () => closeAll() });
+  // 用户选了退出：窗口还在，只是关窗，退出被拦下——用户这时还能取消。
+  assert.equal(app.quit().prevented, true); assert.equal(win.closed, 1); assert.deepEqual(events, ['quit']);
+  assert.ok(existsSync(child.dir), '任务没被动'); assert.doesNotThrow(() => process.kill(child.pid, 0), 'Python 还在跑');
+  // 窗口关掉：main.cjs 在 webContents 的 destroyed 上先调一次 closeAll，紧接着 window-all-closed 触发退出。
+  win.gone = true; const early = closeAll(); app.emit('window-all-closed');
+  assert.deepEqual(events, ['quit', 'quit'], '清理没结束，不再 quit');
+  await early; await settled();
+  // 修复前 release 里的 closeAll 看到 running 已清空会立刻返回：quit 排到 cleaned 前面，目录留给下次。
+  assert.deepEqual(events, ['quit', 'quit', 'cleaned', 'quit'], 'quit 排在 closeAll 完成之后');
+  assert.equal(existsSync(child.dir), false, '退出时临时目录已经删掉'); assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' }, '退出时 Python 已经退出');
+  assert.equal(app.quit().prevented, false, '已经在退出：之后的 quit 不再拦');
+  assert.match(String((await failure).message), /已停止/);
+});
+
+test('桌面 NoteForge 连续两次 closeAll：后一次也等前一次杀掉的任务收拾完', async context => {
+  const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
+  const failure = runNoteforge({ ...payload, id: 'nf-twice' }, child.onProgress).catch(error => error);
+  await begun.promise;
+  const first = closeAll(); await closeAll();
+  // 修复前第二次看到 running 已清空就立刻返回，而第一次杀掉的 Python 还没退、目录还在。
+  assert.equal(existsSync(child.dir), false, '第二次 closeAll 结束时临时目录已经删掉'); assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+  await first; await failure;
+});
+
+test('桌面 NoteForge 启动清扫：只删超过时限的 rpen-nf-* 目录，时限内的、别的前缀、同前缀的文件都不碰', async context => {
+  const dir = await mkdtemp(join(tmpdir(), 'rpe-nf-sweep-')); context.after(() => rm(dir, { recursive: true, force: true }));
+  const hour = 3600_000, now = Date.now();
+  const make = async (name, age) => { const path = join(dir, name); await mkdir(path); await writeFile(join(path, 'chart.wav'), 'x'); const at = new Date(now - age); await utimes(path, at, at); return path; };
+  const stale = await make('rpen-nf-stale', 2 * hour), fresh = await make('rpen-nf-fresh', hour / 2), other = await make('other-' , 3 * hour), file = join(dir, 'rpen-nf-file');
+  await writeFile(file, 'x'); const old = new Date(now - 3 * hour); await utimes(file, old, old);
+  assert.deepEqual(await sweepStale({ dir, now, maxAge: hour }), [stale]);
+  assert.equal(existsSync(stale), false);
+  for (const path of [fresh, other, file]) assert.ok(existsSync(path), path);
+  assert.deepEqual(await sweepStale({ dir, now, maxAge: hour }), [], '已经扫过一次：第二次什么都不删');
+  assert.deepEqual(await sweepStale({ dir: join(dir, 'missing') }), [], '临时目录本身不存在也不报错');
+});
+
+test('桌面 NoteForge 启动清扫不碰正在运行的任务目录：旧目录删掉，正在用的和 Python 都留着', async context => {
+  const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
+  const failure = runNoteforge({ ...payload, id: 'nf-sweep-live' }, child.onProgress).catch(error => error);
+  await begun.promise;
+  // 在真实的 tmpdir() 里照启动时的样子用默认参数扫一遍：放一个上次留下的旧目录，任务目录是刚建的。
+  const stale = await mkdtemp(join(tmpdir(), 'rpen-nf-')); context.after(() => rm(stale, { recursive: true, force: true }));
+  await writeFile(join(stale, 'chart.wav'), 'x'); const old = new Date(Date.now() - 7 * 3600_000); await utimes(stale, old, old);
+  assert.ok((await sweepStale()).includes(stale), '旧目录被扫掉');
+  assert.equal(existsSync(stale), false); assert.ok(existsSync(child.dir), '正在用的目录还在'); assert.doesNotThrow(() => process.kill(child.pid, 0), 'Python 没受影响');
+  await closeAll(); await failure;
+});
+
+test('桌面 NoteForge 启动清扫：一个目录删不掉不耽误其余的', { skip: process.getuid?.() === 0 && 'root 不受权限限制，拦不住 rm' }, async context => {
+  const dir = await mkdtemp(join(tmpdir(), 'rpe-nf-sweep-')); context.after(() => rm(dir, { recursive: true, force: true }));
+  const now = Date.now(), old = new Date(now - 7 * 3600_000), locked = join(dir, 'rpen-nf-locked'), stale = join(dir, 'rpen-nf-stale');
+  for (const path of [locked, stale]) { await mkdir(path); await writeFile(join(path, 'chart.wav'), 'x'); await utimes(path, old, old); }
+  await chmod(locked, 0o000);
+  const errors = [], original = console.error; console.error = error => { errors.push(error); };
+  try {
+    assert.deepEqual(await sweepStale({ dir, now }), [stale]);
+    assert.equal(errors.length, 1); assert.ok(existsSync(locked), '删不掉的原样留着'); assert.equal(existsSync(stale), false);
+  } finally { console.error = original; await chmod(locked, 0o755); }
+});
+
+test('桌面 NoteForge 退出与清扫在 main.cjs 里的接线：closeAll 进退出的收尾，窗口 destroyed 也接上，启动时清扫，不再有没人等的 before-quit 清理', async () => {
+  // main.cjs 一加载就要 Electron，只能按源码核对接线；顺序本身由上面的关窗用例和 shutdown.test.mjs 覆盖。
+  const main = await readFile(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  assert.match(main, /Promise\.all\(\[native\.close\(\), largePreview\?\.close\(\), noteforgeCli\.closeAll\(\)\]\)/);
+  assert.match(main, /webContents\.on\('destroyed', \(\) => noteforgeCli\.closeAll\(\)\)/);
+  assert.match(main, /await noteforgeCli\.sweepStale\(\)/);
+  assert.doesNotMatch(main, /app\.on\('before-quit', \(\) => noteforgeCli\.closeAll\(\)\)/);
 });

@@ -10,6 +10,11 @@ const { existsSync } = require('node:fs');
 const running = new Map();
 const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
 const stopped = () => Error('NoteForge 已停止');
+// 每次生成的临时目录都建在这个前缀下，启动清扫按它认。
+const TEMP_PREFIX = 'rpen-nf-';
+// 启动清扫只删这么久没动过的 rpen-nf-* 目录。清扫在窗口建起来、起任何任务之前跑完，一次生成也就跑几分钟，
+// 时间窗口足以避开正在用的目录。不用 PID 标记：PID 会被复用，老版本留下的目录也没有标记。
+const STALE_AFTER = 6 * 60 * 60 * 1000;
 // 进行中的清理数：并发的两次清理里先结束的那个不能提前复位，所以用计数不用布尔。
 let cleaningCache = 0;
 
@@ -97,7 +102,7 @@ async function runNoteforge(payload, onProgress = () => {}) {
   // fresh：这份特征的目录在 spawn 前还不存在（本次新建）；ok：子进程到读产物整条流程都走完。finally 靠这两个标记决定删不删它。
   let features = null, fresh = false, ok = false;
   try {
-    const dir = job.dir = await mkdtemp(join(tmpdir(), 'rpen-nf-')), audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
+    const dir = job.dir = await mkdtemp(join(tmpdir(), TEMP_PREFIX)), audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
     const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
     // 缓存键 = 音频哈希 + 模型身份，仍是 noteforge-features 下紧挨着的一层目录。
     features = join(cacheRoot || dir, 'noteforge-features', createHash('sha256').update(sha + '\n' + await modelIdentity(root)).digest('hex'));
@@ -141,10 +146,34 @@ async function runNoteforge(payload, onProgress = () => {}) {
 }
 
 // 退出、刷新、渲染进程崩溃时调用：杀掉所有 Python，挂起的调用立刻失败，等各自的临时目录删掉才结束。
+// 退出路径上会被接连调用几次（窗口 destroyed、before-quit）：后一次也要等前面几次杀掉的任务收拾完，不能因为 running 已清空就立刻返回。
+let closingAll = Promise.resolve();
 async function closeAll() {
   const jobs = [...running.values()]; running.clear();
   for (const job of jobs) { job.stopped = true; job.reject?.(stopped()); job.child?.kill(); }
-  await Promise.all(jobs.map(job => job.done));
+  // done 只会 resolve，所以这条链不会 reject。
+  closingAll = Promise.all([closingAll, ...jobs.map(job => job.done)]);
+  await closingAll;
+}
+
+// 启动时扫掉上次没来得及删的临时目录（主进程被强杀、崩溃、断电）：只动 dir 下本模块建的 rpen-nf-* 目录，且只删超过 maxAge 没动的。
+// 逐个目录兜住错误：一个删不掉（Windows 上还被子进程占着）不耽误其余的，留给下次启动。
+async function sweepStale({ dir = tmpdir(), maxAge = STALE_AFTER, now = Date.now() } = {}) {
+  let names;
+  try { names = await readdir(dir); } catch (error) { if (error.code !== 'ENOENT') console.error(error); return []; }
+  const removed = [];
+  for (const name of names) {
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      const info = await lstat(path);
+      // 只认目录：同前缀的文件、符号链接不是 mkdtemp 建的，不碰。
+      if (!info.isDirectory() || now - info.mtimeMs < maxAge) continue;
+      await rm(path, { recursive: true, force: true });
+      removed.push(path);
+    } catch (error) { if (error.code !== 'ENOENT') console.error(error); }
+  }
+  return removed;
 }
 
 // 自动定位和手动填写走同一套目录检查：不完整的候选（缺 noteforge/、models/ 或模型文件）直接跳过，不留给后续 probe 再报错。
@@ -215,4 +244,4 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot, me
   });
 }
 
-module.exports = { installNoteforgeCli, runNoteforge, noteforgeArgs, locateRoot, closeAll };
+module.exports = { installNoteforgeCli, runNoteforge, noteforgeArgs, locateRoot, closeAll, sweepStale };

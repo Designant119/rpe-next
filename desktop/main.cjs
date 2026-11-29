@@ -34,21 +34,17 @@ else {
   const endEditorCapture = require('./editor-capture.cjs').installEditorCapture({ ipcMain, origin, nativeImage, window: () => mainWindow });
   const stopPerformanceMonitor = require('./performance-monitor.cjs').installPerformanceMonitor({ app, ipcMain, origin, window: () => mainWindow });
   app.on('before-quit', cancelAgentNetwork);
-  app.on('before-quit', () => noteforgeCli.closeAll());
-  let native, largePreview, closing = false, relocating = false;
-  app.on('before-quit', event => {
-    if (!native || closing) return;
-    event.preventDefault();
-    if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.close(); return; }
-    closing = true; Promise.all([native.close(), largePreview?.close()]).catch(console.error).finally(() => app.quit());
-  });
+  let native, largePreview, relocating = false;
+  // 窗口关掉之后才真正退出：等谱面库、大谱预览、NoteForge（杀 Python 并删临时目录）都收拾完再 quit。
+  const shutdown = require('./shutdown.cjs').installShutdown({ app, window: () => mainWindow, started: () => Boolean(native), release: async () => { await Promise.all([native.close(), largePreview?.close(), noteforgeCli.closeAll()]); } });
   app.on('second-instance', () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show(); mainWindow.focus();
   });
-  app.on('window-all-closed', () => app.quit());
   app.whenReady().then(async () => {
+    // 上次被强杀、崩溃留下的 NoteForge 临时目录在这里扫掉：赶在窗口建起来、起任何任务之前。
+    await noteforgeCli.sweepStale().catch(console.error);
     const root = await realpath(resolve(__dirname, '..'));
     const { ChartExportDestination, installChartExport } = await import(pathToFileURL(resolve(__dirname, 'chart-export.mjs')).href);
     const chartExports = await new ChartExportDestination(resolve(app.getPath('userData'), 'chart-export.json'), app.getPath('downloads')).initialize();
@@ -146,7 +142,7 @@ else {
         if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !event.senderFrame.url.startsWith(origin + '/')) throw Error('无权限');
         const { method, args = [] } = request ?? {};
         const generation = rendererGeneration;
-        if (relocating || closing) throw Object.assign(Error('谱面库正在迁移或关闭，请稍后重试'), { name: 'StorageBusyError' });
+        if (relocating || shutdown.closing) throw Object.assign(Error('谱面库正在迁移或关闭，请稍后重试'), { name: 'StorageBusyError' });
         if (!Array.isArray(args)) throw Error('存储参数无效');
         let result;
         if (method === 'legacyMigrationPending') result = !config.legacyMigrated;
@@ -235,6 +231,7 @@ else {
     mainWindow.webContents.on('did-start-loading', () => noteforgeCli.closeAll());
     mainWindow.webContents.on('render-process-gone', cancelAgentNetwork);
     mainWindow.webContents.on('render-process-gone', () => noteforgeCli.closeAll());
+    mainWindow.webContents.on('destroyed', () => noteforgeCli.closeAll());
     let preferenceFlush = false;
     mainWindow.on('close', event => {
       if (preferenceFlush || mainWindow.isDestroyed()) return;
@@ -315,7 +312,7 @@ else {
       });
       console.log(JSON.stringify({ ...result, errors }));
       const passed = result.secure && result.libraryVisible && result.webgl && result.database && result.resources.every(resource => resource.status === 200 && resource.bytes > 0) && result.forbidden === 404 && !errors.length;
-      await native.close(); closing = true; app.exit(passed ? 0 : 1);
+      await native.close(); shutdown.closing = true; app.exit(passed ? 0 : 1);
     } else { mainWindow.maximize(); mainWindow.show(); }
   }).catch(error => { console.error(error); if (!smoke) dialog.showErrorBox('启动失败', error.message); app.exit(1); });
 }

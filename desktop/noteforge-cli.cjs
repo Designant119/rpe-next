@@ -62,14 +62,18 @@ async function modelIdentity(root) {
 
 // stderr 最后一行：Python 自己的报错（traceback 的结尾、ModuleNotFoundError 之类），没有就返回空串。
 const lastLine = stderr => stderr.trim().split('\n').slice(-1)[0];
+// 环境检测的子进程也要能杀：它最长挂 90 秒，刷新或退出时不能留个孤儿 Python 在那跑。
+let probeJob = null;
 function probePython(root, python) {
   return new Promise((resolve, reject) => {
-    const child = spawn(python, ['-c', 'import torch, transformers, numpy, safetensors, yaml'], { cwd: root, windowsHide: true });
+    const child = probeJob = spawn(python, ['-c', 'import torch, transformers, numpy, safetensors, yaml'], { cwd: root, windowsHide: true });
     let stderr = '';
-    const timer = setTimeout(() => { child.kill(); reject(fail('probe-timeout', 'Python 环境检测超时')); }, 90000);
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', error => { clearTimeout(timer); reject(fail('python-start-failed', '起不来 Python：' + error.message, error.message)); });
-    child.on('close', code => { clearTimeout(timer); if (code === 0) return resolve(); const line = lastLine(stderr); reject(fail('python-deps-missing', line || 'Python 依赖不完整', line)); });
+    const done = () => { if (probeJob === child) probeJob = null; };
+    const timer = setTimeout(() => { child.kill(); done(); reject(fail('probe-timeout', 'Python 环境检测超时')); }, 90000);
+    // 检测失败时 stderr 可能刷个没完，只留尾部一段，和生成路径一个上限。
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-MAX_STDERR); });
+    child.on('error', error => { clearTimeout(timer); done(); reject(fail('python-start-failed', '起不来 Python：' + error.message, error.message)); });
+    child.on('close', code => { clearTimeout(timer); done(); if (code === 0) return resolve(); const line = lastLine(stderr); reject(fail('python-deps-missing', line || 'Python 依赖不完整', line)); });
   });
 }
 
@@ -174,6 +178,8 @@ async function runNoteforge(payload, onProgress = () => {}) {
 let closingAll = Promise.resolve();
 async function closeAll() {
   const jobs = [...running.values()]; running.clear();
+  // 环境检测的子进程不在 running 里，单独收掉。
+  probeJob?.kill(); probeJob = null;
   for (const job of jobs) { job.stopped = true; job.reject?.(stopped()); job.child?.kill(); }
   // done 只会 resolve，所以这条链不会 reject。
   closingAll = Promise.all([closingAll, ...jobs.map(job => job.done)]);

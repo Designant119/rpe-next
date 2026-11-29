@@ -417,6 +417,14 @@ test('桌面 NoteForge 环境检测的失败带 code：Python 起不来带系统
   assert.deepEqual(await probe(''), { ok: false, message: 'Python 路径无效', code: 'python-invalid' });
   const fine = (await withScript(payload, 'exit 0\n', 'fine')).python;
   assert.deepEqual(await probe(fine), { ok: true, pythonPath: fine, root: payload.root }, '退出码 0：检测通过');
+  // 检测挂在半路时 closeAll 也要把它杀掉：不留孤儿 Python，检测调用立刻以失败返回。
+  const hanging = (await withScript(payload, 'exec sleep 600\n', 'hang')).python;
+  const pending = probe(hanging);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await closeAll();
+  const killed = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve('timeout'), 5000))]);
+  assert.notEqual(killed, 'timeout', 'closeAll 后挂着的检测应立即结束');
+  assert.equal(killed.ok, false, '被杀掉的检测要返回失败而不是成功');
 });
 
 test('桌面 NoteForge 退出码 0 却没有产物、或产物不是合法 JSON：报可识别的失败并带诊断细节，不把 ENOENT、SyntaxError 的原文抛给界面；临时目录照常删掉', async context => {

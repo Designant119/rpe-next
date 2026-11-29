@@ -205,13 +205,13 @@ test('其他采音方式的“预览”按钮在解析阶段也显示“取消�
   assert.equal(panel.pending, false);
 });
 
-test('联机房间里点“预览”在解析音源之前就被拒绝：显示本地化报错、不进入 pending、不解析音源也不落谱；非联机会话照常走到落谱', async context => {
+test('联机房间里点“开始采音”在解析音源之前就被拒绝：显示本地化报错、不进入 pending、不解析音源也不落谱；非联机会话照常走到落谱', async context => {
   fakeDom(context);
   const stuck = stuckSources(), session = new EditorSession(), onsets = stubOnsets({ getSession: () => session }); let placed = 0; onsets.applyPeaks = () => { placed++; return { added: 1, skipped: 0 }; };
   const notices = [], panel = new AudioOnsetsPanel(onsets, stuck.sources, (...args) => notices.push(args));
   // 联机状态以 session.collaboration 标识；这里只需要它是真值，真实的协作客户端见 audio-onsets.test.mjs。
   session.collaboration = {};
-  const [preview] = buttonsWith(panel, t('audio-noteforge.s7c1e9a4')); assert.ok(preview, 'NoteForge 面板应有“预览”按钮');
+  const [preview] = buttonsWith(panel, t('audio-noteforge.s7c1e9a4')); assert.ok(preview, 'NoteForge 面板应有“开始采音”按钮');
   await preview.onclick();
   assert.equal(panel.statusText, t('audio-noteforge.s7144ca0')); assert.deepEqual(notices, [[t('audio-noteforge.s7144ca0'), 'error']]);
   assert.equal(stuck.pending.length, 0, '联机时不解析音源、不跑模型'); assert.equal(panel.pending, false); assert.equal(Boolean(panel.resolving), false, '不留令牌'); assert.equal(placed, 0);

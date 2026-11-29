@@ -4291,6 +4291,7 @@ export default {
     'audio-noteforge.s6c2b8e1': "No draft to keep",
     'audio-noteforge.s4c7a2e1': "The chart changed and this draft was discarded",
     'audio-noteforge.s7e3d9b1': "Kept {p0} notes",
+    'audio-noteforge.s28a7e3f': "The large chart is still applying the previous change, so nothing was submitted. Try again in a moment.",
     'audio-noteforge.s6e8b2d4': "Insert Taps on this line",
     'audio-noteforge.s3d1a7e5': "Preview candidates before inserting notes",
     'audio-noteforge.s1c9f5a3': "Inserted {p0} Taps, skipped {p1}",

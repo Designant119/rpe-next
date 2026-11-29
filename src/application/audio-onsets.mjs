@@ -151,12 +151,12 @@ export class AudioOnsets extends EventTarget {
     for (const note of added) note[DRAFT] = record;
     return record;
   }
-  // 落谱提交。草稿记录先登记再提交：提交链路不克隆音符对象，所以之后撤销回来仍能凭标记认出草稿。
+  // 落谱提交。草稿音符在提交前打上标记（提交链路不克隆音符对象，所以之后撤销回来仍能凭标记认出草稿），记录在提交成功后才登记。
+  // session.commit 返回 false 表示什么都没提交（超大谱正忙，或 mod 钩子取消了提交）：不能当成已落谱，否则状态栏报“已落 N 个”而谱面没有变化。
   commitPlaced(session, target, placed, draft) {
     const record = draft ? this.draftState(session, target, placed.added, placed.chart) : null;
-    if (record) this.remember(session, record);
-    session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
-    if (record) this.draft = record;
+    if (session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart) === false) throw Error(t('audio-noteforge.s28a7e3f'));
+    if (record) { this.remember(session, record); this.draft = record; }
   }
   // 把预览的候选落成当前判定线上的 Tap，走原生撤销历史。传 xs 就按每个音符自己的 x 落。
   applyPeaks(peaks, options) { return this.settled(() => this.placePeaks(peaks, options)); }
@@ -223,7 +223,8 @@ export class AudioOnsets extends EventTarget {
         if (!found?.members.has(source[index])) return;
         note.isFake = 0; note.alpha = 255; if (draftColor(note)) delete note.color; kept++;
       });
-      if (kept) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s4b7d1a9'), chart); }
+      // 提交被拒（超大谱正忙）时草稿还原样在线上：抛错、不动 this.draft，不能报“已保留 N 个”。
+      if (kept) { line.numOfNotes = line.notes.length; if (session.commit(t('audio-noteforge.s4b7d1a9'), chart) === false) throw Error(t('audio-noteforge.s28a7e3f')); }
       this.draft = null; this.preview = null; this.changed(); return kept;
     });
   }
@@ -234,7 +235,12 @@ export class AudioOnsets extends EventTarget {
         const lineIndex = this.draftLine(draft, session.chart), chart = structuredClone(session.chart), line = chart.judgeLineList?.[lineIndex], source = session.chart.judgeLineList?.[lineIndex]?.notes;
         const found = draftMembers(draft, source, true);
         if (line?.notes) line.notes = line.notes.filter((note, index) => { if (!found?.members.has(source[index])) return true; removed++; return false; });
-        if (removed) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s2e8c4b6'), chart); }
+        if (removed) {
+          line.numOfNotes = line.notes.length;
+          // 提交被拒（超大谱正忙）时草稿还原样在线上：入口留着下次再放弃，也不报“已弃用 N 个”。这里不能抛错——换谱、改设置、
+          // 重新落谱都先调它清草稿，不能因为超大谱正忙而中断。
+          if (session.commit(t('audio-noteforge.s2e8c4b6'), chart) === false) return 0;
+        }
       }
       this.draft = null; this.preview = null; this.changed(); return removed;
     });

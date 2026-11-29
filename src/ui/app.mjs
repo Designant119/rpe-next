@@ -1527,9 +1527,11 @@ function chartForExport(chart) { return keepDrafts() ? session.chart : chart; }
 function save() {
   noiseEditor.flush();
   checkpointEditTime();
-  if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
+  // 超大谱的提交要等工作线程往返：往返未完成时刚落的草稿还没换到页面上（这时转正一个都找不到），提交也会被拒。先等这次往返结束再从头保存。
+  if (session.largeDocument?.busy) { const savingSession = session; return savingSession.largeDocument.pending.catch(() => {}).then(() => { if (savingSession === session) return save(); }); }
   // 文案承诺手动保存等效于保留 NoteForge 采音：先把草稿转成正式音符再保存；放在 capture 之前，保存快照与 markSaved 拿到的都是转正后的谱面。
   keepDrafts();
+  if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');

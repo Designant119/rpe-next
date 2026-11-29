@@ -16,6 +16,7 @@ import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
 import { EditorSession } from '../src/application/session.mjs';
+import { LargeChartEditor } from '../src/application/large-chart-editor.mjs';
 import { beatValue, fromNumber } from '../src/core/beat.mjs';
 import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
 import { reorderLine } from '../src/application/line-commands.mjs';
@@ -439,6 +440,109 @@ test('手动保存前草稿被编辑过也一样：save() 把编辑过的草稿�
   assert.deepEqual(saved.notes.map(note => [note.positionX, note.type, beatValue(note.startTime)]), draftNotes(session).map(note => [note.positionX, note.type, beatValue(note.startTime)]));
   assert.deepEqual(notices[0], [t('audio-noteforge.s7e3d9b1', { p0: 3 }), 'success']); assert.equal(keeps(), 1);
   assert.equal(onsets.draft, null); assert.equal(session.history.dirty, false);
+});
+
+// 超大谱夹具：真实的 LargeChartEditor 接一个假的文档后端（不依赖 SQLite 和 zip）。后端只实现编辑器用到的 page / edit / save，
+// 响应同样经 structuredClone（模拟 IPC：page 回来的音符是带 _rpenLargeRef 的新对象，不带草稿标记）。hold() 卡住一次往返，让编辑器处于 busy。
+const largeFixture = async () => {
+  const base = new EditorSession().chart, lines = base.judgeLineList.map((line, index) => ({ ...line, notes: [], numOfNotes: 0, _rpenLargeLine: `line-${index}` }));
+  const document = {
+    id: 'large-test', revision: 1, dirty: false, undo: [], redo: [], nextId: 1, calls: [], edits: [], saved: null,
+    header: { ...base, judgeLineList: lines }, rows: lines.map(() => []),
+    summary() { return { id: this.id, chart: this.header, revision: this.revision, total: this.rows.flat().length, lines: this.rows.map(rows => rows.length), undo: this.undo, redo: this.redo, dirty: this.dirty }; },
+    page({ lines: wanted, start, end }) {
+      const notes = [];
+      for (const line of wanted) for (const row of this.rows[line]) if (beatValue(row.note.endTime) >= start && beatValue(row.note.startTime) <= end) notes.push({ line, note: { ...row.note, _rpenLargeRef: { id: row.id, count: 1, multi: false, selected: 0 } }, multi: false, selected: 0 });
+      return { revision: this.revision, header: this.header, notes, lines: wanted, start, end };
+    },
+    edit({ revision, label, changes }) {
+      if (revision !== this.revision) throw Error('谱面已改变');
+      this.undo.push({ label }); this.redo = []; this.dirty = true; this.revision++;
+      const result = [];
+      for (const change of changes) {
+        // 删除只带 id，排在 changes 末尾，没有 line。
+        if (!change.note) { for (const rows of this.rows) { const index = rows.findIndex(row => row.id === change.id); if (index >= 0) rows.splice(index, 1); } continue; }
+        const rows = this.rows[change.line], index = rows.findIndex(row => row.id === change.id);
+        if (index < 0) { const row = { id: this.nextId++, note: change.note }; rows.push(row); result.push(row.id); }
+        else { rows[index] = { ...rows[index], note: change.note }; result.push(rows[index].id); }
+      }
+      return { ...this.summary(), result };
+    },
+  };
+  const session = new EditorSession(structuredClone(document.header)), errors = [];
+  const call = async (method, _id, value) => {
+    document.calls.push(method); if (method === 'edit') document.edits.push(value);
+    if (method === 'page') return structuredClone(document.page(value));
+    if (method === 'edit') return structuredClone(document.edit(value));
+    if (method === 'save') { document.dirty = false; document.saved = structuredClone(document.rows); return structuredClone(document.summary()); }
+    throw Error(`unexpected ${method}`);
+  };
+  const editor = new LargeChartEditor(session, structuredClone(document.summary()), call, { error: error => errors.push(error.message) });
+  editor.range = { lines: [0], start: -8, end: 24 }; await editor.refresh();
+  const hold = () => { let release; const gate = new Promise(resolve => { release = resolve; }); editor.run(() => gate); return async () => { release(); await editor.flush(); }; };
+  return { session, editor, document, errors, hold, onsets: new AudioOnsets({ getSession: () => session }) };
+};
+const largeKeptFirst = document => assert.ok(document.edits.at(-1)?.label === t('audio-noteforge.s4b7d1a9') && document.calls.lastIndexOf('edit') < document.calls.indexOf('save'), '转正提交必须先于保存');
+const savedNotes = document => document.saved[0].map(row => row.note);
+
+test('超大谱：预览落草稿后 Ctrl+S 先转正再保存，写进工程的是正式音符；落谱往返还没结束就按 Ctrl+S 也一样', async () => {
+  const { session, editor, document, errors, onsets } = await largeFixture();
+  const { save, writes, notices } = await saveSandbox(session, onsets);
+  onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true }); await editor.flush();
+  assert.equal(onsets.draft?.notes.length, 2); assert.equal(draftNotes(session).every(isFake), true, '落谱后页面上是橙色草稿');
+  await save();
+  // 修复前 save() 在 keepDrafts() 之前就 return 了 largeDocument.save()：草稿行以 f=1 原样写进工程。
+  largeKeptFirst(document);
+  assert.ok(document.edits.at(-1).changes.every(change => formal(change.note)), '转正提交发出去的是正式音符');
+  assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true]], '写进工程的不是 isFake 草稿');
+  assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
+  assert.equal(onsets.draft, null); assert.equal(draftNotes(session).every(formal), true); assert.equal(writes.length, 0, '超大谱不进普通保存队列'); assert.deepEqual(errors, []);
+  // 落谱的往返还在路上就按 Ctrl+S：这时页面上还没有草稿，保存要等往返结束、草稿换到页面上之后再转正。
+  document.edits.length = 0; document.calls.length = 0; notices.length = 0;
+  onsets.applyPeaks([{ seconds: 6 }, { seconds: 7 }], { lineIndex: 0, xs: [500, 600], draft: true });
+  assert.equal(editor.busy, true); assert.equal(draftNotes(session).some(note => note.positionX === 500), false, '往返结束前页面上还没有新草稿');
+  await save();
+  largeKeptFirst(document);
+  assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true], [500, true], [600, true]]);
+  assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
+  assert.equal(onsets.draft, null); assert.equal(draftNotes(session).every(formal), true); assert.deepEqual(errors, []);
+});
+
+test('超大谱正忙时 Ctrl+S 不会绕过转正：保存先被拦住，等上一次往返结束再先转正再保存，期间不写盘、不报成功', async () => {
+  const { session, editor, document, errors, onsets, hold } = await largeFixture();
+  const { save, notices } = await saveSandbox(session, onsets);
+  onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true }); await editor.flush();
+  const release = hold(); document.calls.length = 0;
+  const saving = save();
+  // 只把 keepDrafts() 挪到前面也不够：转正提交会被拒（返回 false），保存等完往返后写进工程的还是没转正的草稿。
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.calls.includes('save'), false, '正忙时不写盘'); assert.equal(document.saved, null);
+  assert.deepEqual(notices, [], '正忙时不报成功'); assert.equal(onsets.draft?.notes.length, 2, '草稿记录还在'); assert.equal(draftNotes(session).every(isFake), true);
+  await release(); await saving;
+  largeKeptFirst(document);
+  assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true]], '写进工程的是转正后的正式音符');
+  assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
+  assert.equal(onsets.draft, null); assert.equal(draftNotes(session).every(formal), true); assert.deepEqual(errors, []);
+});
+
+test('超大谱正忙时 session.commit 返回 false：落谱抛本地化错误、不设置 this.draft、不发编辑；保留抛错不报成功，放弃不报成功且入口保留', async () => {
+  const { session, editor, document, errors, onsets, hold } = await largeFixture(), busy = { message: t('audio-noteforge.s28a7e3f') };
+  let release = hold();
+  // 修复前 commitPlaced 不看返回值：什么都没落，this.draft 却设置成新记录，状态栏报“已落 N 个”。
+  const before = onsets.draft;
+  assert.throws(() => onsets.applyPeaks([{ seconds: 4 }], { lineIndex: 0, draft: true }), busy);
+  assert.throws(() => onsets.applyPeaks([{ seconds: 4 }], { lineIndex: 0 }), busy, '非草稿落谱同样不能报“已落 N 个”');
+  assert.equal(onsets.draft, before, '被拒时不设置 this.draft'); assert.equal(document.calls.includes('edit'), false, '被拒的提交不该发给工作线程'); assert.equal(draftNotes(session).length, 0);
+  await release();
+  // 等页面换上草稿后再制造 busy：这时谱面上有草稿，保留/放弃的提交照样被拒。
+  onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true }); await editor.flush();
+  const record = onsets.draft; release = hold(); const edits = document.edits.length;
+  assert.throws(() => onsets.keepDraft(), busy); assert.equal(onsets.draft, record, '保留被拒时不清 this.draft'); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.discardDraft(), 0); assert.equal(onsets.draft, record, '放弃被拒时入口保留'); assert.equal(draftNotes(session).length, 2);
+  assert.equal(document.edits.length, edits, '保留/放弃被拒的提交都没发出去');
+  await release();
+  assert.equal(onsets.keepDraft(), 2); await editor.flush();
+  assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null); assert.deepEqual(errors, []);
 });
 
 // 假 DOM：只够驱动真实的导出对话框。dialog.mjs 加载时就缓存 #modal 等节点，所以要先装好 document 再动态 import。

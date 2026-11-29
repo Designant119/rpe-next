@@ -1,6 +1,6 @@
 // 桌面版 NoteForge：像 mapper 那样按次起 Python 子进程，跑完就退，不常驻。
 const { spawn } = require('node:child_process');
-const { mkdtemp, writeFile, readFile, rm, readdir, lstat } = require('node:fs/promises');
+const { mkdtemp, writeFile, readFile, rm, readdir, lstat, stat } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, isAbsolute } = require('node:path');
 const { homedir } = require('node:os');
@@ -12,7 +12,7 @@ const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
 const stopped = () => Error('NoteForge 已停止');
 let cleaningCache = false;
 
-// 特征缓存（noteforge-cache/noteforge-features/<音频哈希>）只增不减：按文件累加占用，符号链接不计。
+// 特征缓存（noteforge-cache/noteforge-features/<音频哈希+模型身份>）只增不减：按文件累加占用，符号链接不计。
 async function measureCache(root) {
   let bytes = 0, files = 0;
   const walk = async path => {
@@ -33,6 +33,19 @@ function checkRoot(root) {
 function checkPaths(root, python) {
   checkRoot(root);
   if (typeof python !== 'string' || !python || python.length > 400) throw Error('Python 路径无效');
+}
+
+// 特征由传给 Python 的三样模型文件决定：按相对路径记每个文件的 size+mtime 进缓存键，模型原地升级后同一段音频不再命中旧特征。
+// mert2-source 可能是目录：逐个文件记，目录自身的 mtime 在里面某个文件被覆盖时并不变。
+async function modelIdentity(root) {
+  const parts = [];
+  const walk = async rel => {
+    const info = await stat(join(root, rel));
+    if (info.isDirectory()) { for (const name of (await readdir(join(root, rel))).sort()) await walk(rel + '/' + name); }
+    else parts.push(rel + ':' + info.size + ':' + Math.floor(info.mtimeMs));
+  };
+  for (const rel of ['models/noteforge-r5.pt', 'models/config/r5-inference.json', 'models/mert2-source']) await walk(rel);
+  return parts.join('\n');
 }
 
 function probePython(root, python) {
@@ -80,10 +93,14 @@ async function runNoteforge(payload, onProgress = () => {}) {
   const job = { dir: null, child: null, reject: null, stopped: false }, key = payload.id || 'nf' + Math.random().toString(16).slice(2);
   job.exited = new Promise(resolve => { job.exit = resolve; }); job.done = new Promise(resolve => { job.finish = resolve; });
   running.set(key, job);
+  // fresh：这份特征的目录在 spawn 前还不存在（本次新建）；ok：子进程到读产物整条流程都走完。finally 靠这两个标记决定删不删它。
+  let features = null, fresh = false, ok = false;
   try {
     const dir = job.dir = await mkdtemp(join(tmpdir(), 'rpen-nf-')), audio = join(dir, (name || 'chart.wav').replace(/[^\w.-]/g, '_'));
     const sha = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
-    const features = join(cacheRoot || dir, 'noteforge-features', sha), out = join(dir, 'out');
+    // 缓存键 = 音频哈希 + 模型身份，仍是 noteforge-features 下紧挨着的一层目录。
+    features = join(cacheRoot || dir, 'noteforge-features', createHash('sha256').update(sha + '\n' + await modelIdentity(root)).digest('hex'));
+    const out = join(dir, 'out');
     await writeFile(audio, Buffer.from(bytes));
     const wanted = {};
     for (const name of ['hold', 'flick', 'drag']) if (style && style[name] != null) { const value = Number(style[name]); if (!Number.isFinite(value) || value < 0 || value > 1) throw Error('NoteForge 键型占比无效'); wanted[name] = value; }
@@ -93,6 +110,8 @@ async function runNoteforge(payload, onProgress = () => {}) {
     const timingPath = timingParts.length ? join(dir, 'timing.json') : null;
     if (timingPath) await writeFile(timingPath, JSON.stringify(timingParts.map(part => [Math.round(part.start_ms * 1000), Math.round(60_000_000 / part.bpm), Number(part.meter) || 4])));
     if (job.stopped) throw stopped();
+    // 记下这份特征的目录在起 Python 前是否已存在：和 spawn 之间不留 await。
+    fresh = !existsSync(features);
     const args = noteforgeArgs({ audio, root, density: densityValue, consensus: consensusValue, device, style: wanted, curvePath, timingPath, featuresDir: features, outDir: out });
     const result = await new Promise((resolvePromise, rejectPromise) => {
       const child = job.child = spawn(python, args, { cwd: root, windowsHide: true });
@@ -109,10 +128,13 @@ async function runNoteforge(payload, onProgress = () => {}) {
     const file = await readFile(join(out, 'draft-events.json'), 'utf8');
     const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
     if (!notes.length) throw Error('NoteForge 没有产出音符');
+    ok = true;
     return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };
   } finally {
     // 被 closeAll() 打断时等 Python 真的退出再删目录，否则 Windows 上文件还占着删不掉。
     if (job.child) await job.exited;
+    // 本次新建的特征目录在失败、取消、读产物异常时清掉半成品；spawn 前就在的（之前完整的缓存）不动。
+    if (fresh && !ok) await rm(features, { recursive: true, force: true }).catch(() => {});
     running.delete(key); if (job.dir) await rm(job.dir, { recursive: true, force: true }).catch(() => {}); job.finish();
   }
 }

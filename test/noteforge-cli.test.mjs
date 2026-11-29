@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const { locateRoot, noteforgeArgs, runNoteforge, closeAll, installNoteforgeCli } = require('../desktop/noteforge-cli.cjs');
 
-// 假的 NoteForge 目录和 Python：脚本只认 --audio 和 --out-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
+// 假的 NoteForge 目录和 Python：脚本只认 --audio、--out-dir 和 --features-dir，hang 版一直睡着，ok 版写一份结果就退出；启动过会留下 started 标记。
 // 传入 script 可以整段替换 echo pid 之后的部分，用来控制输出的分块和退出码。
+const shell = body => '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --audio) audio="$2"; shift;; --out-dir) out="$2"; shift;; --features-dir) features="$2"; shift;; esac; shift; done\ntouch "$(dirname "$0")/started"\necho "pid=$$ audio=$audio"\n' + body;
 const nfDirs = async () => (await readdir(tmpdir())).filter(name => name.startsWith('rpen-nf-')).sort();
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function fixture(context, mode, script) {
@@ -18,13 +19,21 @@ async function fixture(context, mode, script) {
   for (const file of ['models/noteforge-r5.pt', 'models/config/r5-inference.json', 'models/mert2-source']) await writeFile(join(root, file), '');
   await writeFile(join(home, 'events.json'), JSON.stringify({ events: [{ onset_us: 1000000, end_us: 1500000, type: 1 }], duration_us: 4000000, mode: 'phira' }));
   const python = join(home, 'python');
-  await writeFile(python, '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --audio) audio="$2"; shift;; --out-dir) out="$2"; shift;; esac; shift; done\ntouch "$(dirname "$0")/started"\necho "pid=$$ audio=$audio"\n'
-    + (script ?? (mode === 'ok' ? 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n' : 'exec sleep 600\n')));
+  await writeFile(python, shell(script ?? (mode === 'ok' ? 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n' : 'exec sleep 600\n')));
   await chmod(python, 0o755);
-  return { id: 'nf-test', root, python, density: 6.5, consensus: 8, device: 'auto', style: {}, timing: [], bytes: Buffer.alloc(100), name: 'chart.wav', started: join(home, 'started') };
+  return { id: 'nf-test', root, python, home, density: 6.5, consensus: 8, device: 'auto', style: {}, timing: [], bytes: Buffer.alloc(100), name: 'chart.wav', started: join(home, 'started'), cacheRoot: join(home, 'noteforge-cache') };
 }
+// 同一个目录下再放一个正文不同的假 Python：模型和音频都没变，缓存键不变。
+async function withScript(payload, body, tag) { const python = join(payload.home, 'python-' + tag); await writeFile(python, shell(body)); await chmod(python, 0o755); return { ...payload, python }; }
 // 进度回调里认出子进程 pid 和临时目录。
 const trace = begun => { const state = { pid: 0, dir: '' }; state.onProgress = value => { state.pid ||= Number(value.match(/pid=(\d+)/)?.[1]) || 0; state.dir ||= value.match(/audio=(\S+)/)?.[1] || ''; if (state.pid && state.dir) begun.resolve(); }; return state; };
+// 进度回调里认出脚本回显的 --features-dir，即本次用的特征目录。
+const featureDir = begun => { const state = { dir: '' }; state.onProgress = value => { state.dir ||= value.match(/features=(\S+)/)?.[1] || ''; if (state.dir) begun?.resolve(); }; return state; };
+// 往特征目录里写半截特征的脚本正文，after 决定之后怎么收场；full 版写完整特征并产出结果。两版都回显特征目录。
+const half = after => 'mkdir -p "$features" && echo half > "$features/features.npz"; echo "features=$features"; ' + after;
+const full = 'mkdir -p "$features" && printf full > "$features/features.npz"; mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"; echo "features=$features"\n';
+// 只给取消 IPC 用的 handler 表和合法来源。
+const ipc = () => { const handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }; installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }) }); return { cancel: id => handlers.get('rpen-noteforge-cancel')({ sender: contents, senderFrame: frame }, id) }; };
 
 const base = {
   audio: '/tmp/a.wav',
@@ -171,4 +180,54 @@ test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后
   // preload 桥与主进程的契约：通道名一致，并以 { action } 发送（handler 按对象解构，直接发字符串会拿到 undefined）。
   const preload = await readFile(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
   assert.match(preload, /ipcRenderer\.invoke\('rpen-noteforge-cache', \{ action \}\)/); assert.ok(handlers.has('rpen-noteforge-cache'));
+});
+
+test('桌面 NoteForge 本次新建的特征目录在没跑成时删掉：Python 非零退出、运行中被取消、closeAll、退出码 0 却没产物', async context => {
+  const { cancel } = ipc();
+  for (const [index, [script, stop, message]] of [[half('exit 3\n'), null, /退出码 3/], [half('exec sleep 600\n'), 'cancel', /退出码/], [half('exec sleep 600\n'), 'closeAll', /已停止/], [half('exit 0\n'), null, /ENOENT/]].entries()) {
+    const payload = await fixture(context, 'fail', script), begun = deferred(), child = featureDir(begun), id = 'nf-fresh-' + index;
+    const failure = runNoteforge({ ...payload, id, cacheRoot: payload.cacheRoot }, child.onProgress).catch(error => error);
+    // 运行中被中断的两种：等半截文件真的写进特征目录再动手。
+    if (stop) { await begun.promise; assert.ok(existsSync(join(child.dir, 'features.npz')), `stop=${stop}`); if (stop === 'cancel') await cancel(id); else await closeAll(); }
+    assert.match(String((await failure).message), message, `stop=${stop}`);
+    assert.ok(child.dir, '脚本回显过特征目录');
+    assert.equal(existsSync(child.dir), false, `stop=${stop}：本次新建的特征目录被删掉`);
+  }
+});
+
+test('桌面 NoteForge 特征目录在起 Python 前已经存在时，失败也不删：之前完整的缓存原样保留', async context => {
+  const { cancel } = ipc(), payload = await fixture(context, 'ok', full), first = featureDir();
+  assert.equal((await runNoteforge({ ...payload, id: 'nf-keep-ok', cacheRoot: payload.cacheRoot }, first.onProgress)).ok, true);
+  const cached = join(first.dir, 'features.npz'); assert.equal(await readFile(cached, 'utf8'), 'full', '跑成后特征留下');
+  for (const [index, [body, stop]] of [['echo "features=$features"; exit 3\n', null], ['echo "features=$features"; exec sleep 600\n', 'cancel'], ['echo "features=$features"; exec sleep 600\n', 'closeAll']].entries()) {
+    // 模型和音频都没变，只换一个会失败的脚本：缓存键不变，Python 看到的还是同一个特征目录。
+    const begun = deferred(), child = featureDir(begun), id = 'nf-keep-' + index;
+    const failure = runNoteforge({ ...await withScript(payload, body, index), id, cacheRoot: payload.cacheRoot }, child.onProgress).catch(error => error);
+    if (stop) { await begun.promise; if (stop === 'cancel') await cancel(id); else await closeAll(); }
+    assert.ok(String((await failure).message));
+    assert.equal(child.dir, first.dir, `stop=${stop}：同一个缓存键`);
+    assert.equal(await readFile(cached, 'utf8'), 'full', `stop=${stop}：之前完整的缓存不动`);
+  }
+});
+
+test('桌面 NoteForge 特征缓存键带模型 size+mtime：模型原地升级后换目录、旧缓存不动；模型不变时键不变', async context => {
+  const payload = await fixture(context, 'ok', full);
+  const run = async id => { const child = featureDir(); await runNoteforge({ ...payload, id, cacheRoot: payload.cacheRoot }, child.onProgress); return child.dir; };
+  const first = await run('nf-key-1');
+  assert.equal(await run('nf-key-2'), first, '模型和音频都没变：同一段音频命中同一个目录');
+  const model = join(payload.root, 'models', 'noteforge-r5.pt');
+  // 模型原地升级：size 不变，只有 mtime 变。
+  await utimes(model, new Date(), new Date(Date.now() + 86400_000));
+  const second = await run('nf-key-3');
+  assert.notEqual(second, first, 'mtime 变了：不再命中旧模型的特征');
+  assert.equal(await readFile(join(first, 'features.npz'), 'utf8'), 'full', '旧模型的缓存原样留着');
+  await writeFile(model, Buffer.alloc(4096));
+  const third = await run('nf-key-4');
+  assert.notEqual(third, second, 'size 变了：换目录');
+  // mert2-source 是目录时，里面某个文件被覆盖也要换键：目录自身的 mtime 在覆盖时不一定变，所以把目录 mtime 按回去验证。
+  const mert = join(payload.root, 'models', 'mert2-source'); await rm(mert); await mkdir(mert); await writeFile(join(mert, 'model.bin'), 'a');
+  const fourth = await run('nf-key-5');
+  assert.notEqual(fourth, third, 'mert2-source 从文件变成目录');
+  const before = await stat(mert); await writeFile(join(mert, 'model.bin'), 'bb'); await utimes(mert, before.atime, before.mtime);
+  assert.notEqual(await run('nf-key-6'), fourth, '目录里的文件变了、目录 mtime 没变');
 });

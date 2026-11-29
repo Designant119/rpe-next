@@ -128,7 +128,7 @@ async function runNoteforge(payload, onProgress = () => {}) {
     fresh = !existsSync(features);
     const args = noteforgeArgs({ audio, root, density: densityValue, consensus: consensusValue, device, style: wanted, curvePath, timingPath, featuresDir: features, outDir: out });
     const result = await new Promise((resolvePromise, rejectPromise) => {
-      const child = job.child = spawn(python, args, { cwd: root, windowsHide: true });
+      const child = job.child = spawn(python, ['-u', ...args], { cwd: root, windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1' } });
       job.reject = rejectPromise;
       let stderr = '', stdout = '';
       // stdout 按行缓冲：凑满一行（\n 或 \r 结尾）才回调，chunk 边界切开的半截进度不往外发；退出时把最后没换行的尾巴也发出去。

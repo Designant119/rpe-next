@@ -190,6 +190,50 @@ test('NoteForge 不排键时重复预览→保留：无 xs 路径上同拍同 x 
   assert.deepEqual(onsets.draft.notes.map(note => [beatValue(note.startTime), note.type]), [[3, 1]]);
 });
 
+test('NoteForge 排键/多押共用的 placeNoteforgeNotes 同样不在同 x 已有正式 Hold 的身体和端点里落音符：Hold 外、不同 x、只有假 Hold 的 x 照常落', () => {
+  const session = new EditorSession();
+  // 正式 Hold：x=0 和 x=300 上都是第 1–5 拍；x=100 上只有用户自己的假 Hold，不占位。
+  session.insertNotes([session.createNote(2, 1, 0, 5), session.createNote(2, 1, 300, 5), Object.assign(session.createNote(2, 1, 100, 5), { isFake: 1 })]); session.selection.clear();
+  const placed = placeNoteforgeNotes(session.chart, 0, [
+    // x=0 的 Hold 身体：Tap/Flick/Drag/Hold 一律跳过（修复前这几条都会插进 Hold 里）。
+    { beat: 2, x: 0, type: 'tap' }, { beat: 3, x: 0, type: 'flick' }, { beat: 4, x: 0, type: 'drag' }, { beat: 2, x: 0, type: 'hold', endBeat: 3 },
+    // 端点也占位，和 agentTapNotes 一致：首拍本来就是同拍同 x，尾拍只靠区间检查挡住。
+    { beat: 1, x: 0, type: 'tap' }, { beat: 5, x: 0, type: 'tap' },
+    // 另一个 x 的 Hold 同样只管自己那个 x。
+    { beat: 2, x: 300, type: 'tap' },
+    // 同一拍但不在同 x 的 Hold 里：不同 x 照常落，只有假 Hold 的 x 也照常落。
+    { beat: 2, x: 200, type: 'tap' }, { beat: 2, x: 100, type: 'drag' },
+    // x=0 上 Hold 之外（之前/之后）照常落。
+    { beat: 0, x: 0, type: 'tap' }, { beat: 6, x: 0, type: 'flick' },
+  ]);
+  assert.deepEqual(placed.added.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[2, 200, 1], [2, 100, 4], [0, 0, 1], [6, 0, 3]]);
+  assert.equal(placed.count, 4);
+  // 判定与不排键的 agentTapNotes 一致：同一张谱在 x=0 上只有第 0 拍和第 6 拍落得下来。
+  assert.deepEqual(agentTapNotes(session.chart, 0, [2, 5, 0, 6], 0).added.map(note => beatValue(note.startTime)), [0, 6]);
+});
+
+test('NoteForge 排键（xs）路径：落点落在同 x 已有正式 Hold 里就跳过并计入 skipped，不同 x 的 Hold 不影响，全被挡住时报没有可落的候选', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  // x=0 和 x=300 上第 1–5 拍已有正式 Hold；120 BPM 半秒一拍。
+  session.insertNotes([session.createNote(2, 1, 0, 5), session.createNote(2, 1, 300, 5)]); session.selection.clear();
+  // 第 2/3/4 拍落在 x=0 的 Hold 里（Tap/Flick/Drag 都跳过），Hold 自己落进 x=300 的 Hold 里也跳过；同一拍 x=100 照常落；第 6 拍在 Hold 外照常落。
+  const result = onsets.applyPeaks([{ seconds: 1, type: 'tap' }, { seconds: 1.5, type: 'flick' }, { seconds: 2, type: 'drag' }, { seconds: 1, type: 'tap' }, { seconds: 3, type: 'tap' }, { seconds: 1, type: 'hold', endSeconds: 1.5 }], { lineIndex: 0, xs: [0, 0, 0, 100, 0, 300], draft: true });
+  assert.deepEqual([result.added, result.skipped, result.candidates], [2, 4, 6]);
+  assert.deepEqual(onsets.draft.notes.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[2, 100, 1], [6, 0, 1]]);
+  // 全部落在 Hold 里：和全部同拍同 x 一样报“没有可落的候选”，不是落 0 个还报成功。
+  assert.throws(() => onsets.applyPeaks([{ seconds: 1 }], { lineIndex: 0, xs: [0], draft: true }), /没有可落成音符的候选/);
+});
+
+test('NoteForge 多押路径：同一时刻的多押摆开后，落在同 x 已有正式 Hold 里的那个跳过并计入 skipped，Hold 另一侧和 Hold 外的照常落', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  // 双押默认摆在 x=-100 / 100；x=-100 上第 1–5 拍已有正式 Hold。
+  session.insertNotes([session.createNote(2, 1, -100, 5)]); session.selection.clear();
+  // 第 3 拍的双押：x=-100 的 Flick 在 Hold 里跳过，x=100 的 Drag 照常落；第 4 拍同理；第 6 拍的双押在 Hold 外，两个都落。
+  const result = onsets.applyPeaks([{ seconds: 1.5, type: 'flick' }, { seconds: 1.5, type: 'drag' }, { seconds: 2, type: 'tap' }, { seconds: 2, type: 'tap' }, { seconds: 3, type: 'tap' }, { seconds: 3, type: 'tap' }], { lineIndex: 0, draft: true });
+  assert.deepEqual([result.added, result.skipped, result.candidates], [4, 2, 6]);
+  assert.deepEqual(onsets.draft.notes.map(note => [beatValue(note.startTime), note.positionX, note.type]), [[3, 100, 4], [4, 100, 1], [6, -100, 1], [6, 100, 1]]);
+});
+
 test('NoteForge 返回的 Tap 和 Hold 也会保留键型，Hold 用 end_ms 做尾拍', () => {
   const onsets = new AudioOnsets({ getSession: () => new EditorSession() });
   const placed = onsets.applyPeaks([{ seconds: .5, type: 'tap' }, { seconds: 1, type: 'hold', endSeconds: 1.5 }, { seconds: 2, type: 'flick' }], { lineIndex: 0, draft: true });

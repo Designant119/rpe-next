@@ -3,6 +3,7 @@ import { mapperTiming } from './audio-mapper.mjs';
 import { TempoMap } from './tempo.mjs';
 import { assertChart, createNote } from './chart.mjs';
 import { beatValue } from './beat.mjs';
+import { IntervalIndex } from './interval-index.mjs';
 
 // NoteForge r5 通过本机 HTTP 服务生成节奏草稿。这里是编辑器侧的配置、校验和选峰。
 export const NOTEFORGE_DEFAULTS = Object.freeze({
@@ -103,16 +104,23 @@ export function noteforgePlacementXs(peaks) {
 
 // 按 placement3 的每个 x 落 Tap，同一时刻不同 x 允许并存（等于排成双押）。
 // 同拍同 x 已有正式音符（含 Flick/Drag）就不再插，否则重复预览→保留会把 Flick/Drag 叠在原位。
+// 同 x 已有正式 Hold 的 [首拍, 尾拍] 整段也占位：和 agentTapNotes 一样用 IntervalIndex 查，落进 Hold 身体或端点的直接跳过。
+// 排键（xs）和多押都走这里，不查的话会把音符插进同 X 的 Hold 里，而不排键的路径却会跳过。
 export function placeNoteforgeNotes(chart, lineIndex, entries, draft = false) {
   const next = structuredClone(chart), line = next.judgeLineList[lineIndex];
   if (!line) throw Error(t('audio-noteforge.s9a1d4e6'));
-  const existing = new Set((line.notes ?? []).filter(note => !note.isFake && [1, 2, 3, 4].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${Number(note.positionX ?? 0).toFixed(3)}`));
+  const notes = line.notes ?? [], xKey = x => Number(x ?? 0).toFixed(3);
+  const existing = new Set(notes.filter(note => !note.isFake && [1, 2, 3, 4].includes(note.type)).map(note => `${beatValue(note.startTime).toFixed(6)}|${xKey(note.positionX)}`));
+  // “同 x”与 existing 同一口径（保留 3 位小数）：Hold 按 x 分组各建一棵区间树，假音符不占位。
+  const groups = new Map();
+  for (const note of notes) if (!note.isFake && note.type === 2) { const key = xKey(note.positionX), group = groups.get(key); if (group) group.push(note); else groups.set(key, [note]); }
+  const holds = new Map([...groups].map(([key, group]) => [key, new IntervalIndex(group, note => beatValue(note.startTime), note => beatValue(note.endTime))]));
   const added = [];
   for (const entry of entries) {
     const beat = Number(entry.beat), x = Math.max(-675, Math.min(675, Number(entry.x) || 0));
     if (!Number.isFinite(beat) || beat < 0) continue;
     const key = `${beat.toFixed(6)}|${x.toFixed(3)}`;
-    if (existing.has(key)) continue;
+    if (existing.has(key) || holds.get(x.toFixed(3))?.has(beat - 1e-7, beat + 1e-7)) continue;
     existing.add(key);
     const held = entry.type === 'hold' && Number.isFinite(Number(entry.endBeat)) && Number(entry.endBeat) > beat + 1e-9;
     const type = held ? 2 : entry.type === 'flick' ? 3 : entry.type === 'drag' ? 4 : 1;

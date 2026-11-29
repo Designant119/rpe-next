@@ -70,6 +70,8 @@ test('NoteForge 分析缓存键按运行环境区分：CLI 模式带 root/python
   assert.equal((await cli.analyze(buffer, { ...base, noteforgeRoot: changed.noteforgeRoot, noteforgePython: changed.noteforgePython })).cacheHit, false, '换 python 不命中旧缓存');
   assert.equal((await cli.analyze(buffer, { ...base, ...changed })).cacheHit, false, '换 device 不命中旧缓存'); assert.equal(runs, 4);
   assert.equal((await cli.analyze(buffer, { ...base, ...changed, noteforgeUrl: 'http://127.0.0.1:8809' })).cacheHit, true, 'CLI 模式下 url 不参与请求，改它不该让缓存失效'); assert.equal(runs, 4);
+  // 最小间隔、最多多押数要等缓存之后由 selectNoteforgePeaks 应用，Tap 占比根本不发给 CLI：改这三项不能重跑整段推理。
+  assert.equal((await cli.analyze(buffer, { ...base, ...changed, minGap: .5, noteforgeMaxChord: 6, noteforgeTapRatio: .9 })).cacheHit, true, '缓存之后的参数改了不该重跑'); assert.equal(runs, 4);
   // 纯网页模式：走 HTTP 服务，只看 url。
   delete globalThis.rpenNoteforge;
   const web = new AudioOnsets({ noteforge });

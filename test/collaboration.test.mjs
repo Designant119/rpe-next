@@ -113,3 +113,24 @@ test('并发放置不能引入新事件重叠，已有重叠可载入且其他�
   const forged = structuredClone(base); forged.judgeLineList[0].notes[1][COLLAB_ID] = forged.judgeLineList[0].notes[0][COLLAB_ID];
   assert.throws(() => validateIdentities(forged), /重复/);
 });
+
+test('创建房间的初始谱面取自 preparedChart（面板已把 NoteForge 草稿处理掉），没给才用当前谱面；加入房间不发初始谱面，也不用 preparedChart', () => {
+  class Transport extends EventTarget { hello = null; connect(_server, hello) { this.hello = hello; } send() {} close() {} }
+  const session = new EditorSession(sample()), transport = new Transport();
+  const client = new CollaborationClient(transport, { session: () => session, receiveChart: () => {}, notify: () => {} });
+  const profile = { name: 'host', color: '#64dba5' };
+  // 没给 preparedChart：沿用当前谱面，identifyChart 仍在 client 里做（带稳定 id）。
+  client.connect('ws://room', profile);
+  assert.equal(transport.hello.type, 'create'); assert.deepEqual(transport.hello.chart, identifyChart(session.chart));
+  assert.equal(typeof transport.hello.chart.judgeLineList[0].notes[0][COLLAB_ID], 'string');
+  // 给了 preparedChart：发出去的就是它（这里比当前谱面少一个音符），不是 client 自己再从 session 取。
+  const prepared = structuredClone(session.chart); prepared.judgeLineList[0].notes.pop();
+  client.connect('ws://room', profile, null, 'creation-key', prepared);
+  assert.equal(transport.hello.type, 'create'); assert.equal(transport.hello.creationKey, 'creation-key');
+  assert.deepEqual(transport.hello.chart, identifyChart(prepared)); assert.deepEqual(transport.hello.chart.judgeLineList[0].notes.map(note => note.positionX), [0]);
+  assert.deepEqual(session.chart.judgeLineList[0].notes.map(note => note.positionX), [0, 100], '本地谱面不动');
+  // 加入已有房间：不收初始谱面，传了 preparedChart 也不发。
+  const invitation = { room: 'r'.repeat(16), token: 't'.repeat(24) };
+  client.connect('ws://room', profile, invitation, '', prepared);
+  assert.equal(transport.hello.type, 'join'); assert.equal('chart' in transport.hello, false); assert.equal(transport.hello.room, invitation.room);
+});

@@ -669,6 +669,8 @@ const collaboration = new CollaborationPanel(element('#collaboration-panel'), ()
 }), {
   notify, activate: activatePane,
   confirmJoin: run => guardReplace(run),
+  // 创建房间前把 NoteForge 草稿转正再广播初始谱面（与保存/导出同一套语义）；加入房间不发初始谱面，不会调用。
+  prepareChart: chart => chartForExport(chart),
   receiveChart: (chart, owner) => {
     if (owner) { session.history.document = chart; return; }
     collaborationJoining = true;

@@ -18,9 +18,10 @@ const input = (host, text, type = 'text', value = '') => { const label = node('l
 const hash = digestBytes;
 
 export class CollaborationPanel {
-  constructor(host, context, { receiveChart, receiveAsset, notify, activate, confirmJoin }) {
+  constructor(host, context, { receiveChart, receiveAsset, notify, activate, confirmJoin, prepareChart = null }) {
     editorSkinState({ collaboration: 'offline' });
     this.host = host; this.context = context; this.receiveAsset = receiveAsset; this.notify = notify; this.activate = activate; this.confirmJoin = confirmJoin;
+    this.prepareChart = prepareChart;
     this.transfers = new Map(); this.transport = new CollaborationTransport();
     this.client = new CollaborationClient(this.transport, { session: () => context().session, receiveChart, notify, interactionBusy: () => Boolean(context().timeline.drag || context().timeline.eventInteraction.drag || context().interactionBusy) });
     this.client.addEventListener('change', () => {
@@ -96,14 +97,17 @@ export class CollaborationPanel {
     this.host.append(node('p', t('collaboration.see8ebec'), 'hint'));
     this.renderState();
   }
-  connect(joining = false) {
+  // 创建房间时初始谱面会整份广播给房间：连接前先过 prepareChart（app 传的是 chartForExport，等效于保留 NoteForge 草稿），
+  // 橙色 isFake 草稿不会以普通假音符的身份发到别人那里。加入已有房间不发初始谱面，不走这一步。prepareChart 失败就停在本地，不连接。
+  async connect(joining = false) {
     try {
       const invitation = joining ? parseInvitation(this.invitation.value) : null;
       const url = new URL(invitation?.server ?? this.server.value.trim());
       if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw new Error(t('collaboration.sde8b807'));
       if (location.protocol === 'https:' && url.protocol !== 'wss:') throw new Error(t('collaboration.s1c13ed1'));
+      const chart = !joining && this.prepareChart ? await this.prepareChart(this.context().session.chart) : null;
       localPreferences.setItem('rpe-collab-name', this.name.value); localPreferences.setItem('rpe-collab-color', this.color.value); localPreferences.setItem('rpe-collab-server', url.href);
-      this.client.connect(url.href, { name: this.name.value, color: this.color.value }, invitation, this.creationKey.value); this.creationKey.value = '';
+      this.client.connect(url.href, { name: this.name.value, color: this.color.value }, invitation, this.creationKey.value, chart); this.creationKey.value = '';
     } catch (error) { this.notify(error.message, 'error'); }
   }
   renderState() {

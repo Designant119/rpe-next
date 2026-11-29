@@ -17,6 +17,7 @@ import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
 import { EditorSession } from '../src/application/session.mjs';
 import { CollaborationClient } from '../src/application/collaboration-client.mjs';
+import { CollaborationPanel } from '../src/ui/collaboration.mjs';
 import { LargeChartEditor } from '../src/application/large-chart-editor.mjs';
 import { beatValue, fromNumber } from '../src/core/beat.mjs';
 import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
@@ -954,6 +955,57 @@ test('联机房间里锁定的判定线凭 _rpeCollabId 认：协作提交把改
   const sent = edits().filter(entry => entry.id === 'host').length;
   assert.throws(() => host.onsets.applyPeaks([{ seconds: 1 }], { lineIndex: 0, locked: gone, xs: [200] }), { message: t(key) });
   assert.equal(edits().filter(entry => entry.id === 'host').length, sent, '被拒的落谱不广播'); assert.deepEqual(host.session.chart.judgeLineList[0].notes.map(note => note.positionX), [60]);
+});
+
+// 面板对象按 collaboration-display 的做法从原型上造，只填 connect 用到的字段；client 用真实的 CollaborationClient，传输层只记下 connect 收到的载荷。
+// prepareChart 传的是从 app.mjs 抽出来的真实 chartForExport（keepDrafts → keepDraft），和 app 构造面板时传的一致。
+const roomPanel = async (context, session, onsets) => {
+  const sent = [], errors = [];
+  const client = new CollaborationClient({ connect: (_server, hello) => sent.push(hello), addEventListener() {}, send() {} }, { session: () => session, receiveChart: () => {}, notify: () => {} });
+  const { chartForExport, notices } = await exportSandbox(context, session, onsets);
+  const panel = Object.assign(Object.create(CollaborationPanel.prototype), { context: () => ({ session }), prepareChart: chart => chartForExport(chart), client,
+    notify: (message, level) => errors.push([message, level]), invitation: { value: '' }, server: { value: 'ws://room' }, name: { value: 'host' }, color: { value: '#64dba5' }, creationKey: { value: '' } });
+  return { panel, client, sent, errors, notices };
+};
+const roomInvitation = 'rpenext:' + encodeURIComponent(JSON.stringify({ server: 'wss://room', room: 'r'.repeat(16), token: 't'.repeat(24) }));
+const fakeXs = chart => chart.judgeLineList[0].notes.filter(isFake).map(note => note.positionX);
+
+test('带 NoteForge 草稿创建联机房间：连接前先等效保留草稿，create 载荷里没有草稿的 isFake、用户自己的普通假音符照发，本地不留悬空记录；没有草稿原样发；加入房间不处理也不发；转正失败就提示错误、不连接', async context => {
+  const previous = globalThis.location; globalThis.location = { protocol: 'http:' };
+  context.after(() => { if (previous === undefined) delete globalThis.location; else globalThis.location = previous; });
+  const build = async (withDraft = true) => {
+    const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+    // 用户自己的普通假音符（没上橙色）：不是草稿，必须原样发给房间。
+    session.insertNotes([Object.assign(session.createNote(1, 6, 50), { isFake: 1 })]); session.selection.clear();
+    if (withDraft) onsets.applyPeaks([{ seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200], draft: true });
+    return { session, onsets, ...await roomPanel(context, session, onsets) };
+  };
+  // 创建房间：修复前 identifyChart 直接拿当前谱面，草稿的 Symbol 标记在传输里丢掉，别人收到的是两个普通假音符。
+  // 草稿落在第 1、2 拍，排在第 6 拍的用户假音符前面。
+  const created = await build();
+  assert.deepEqual(fakeXs(created.session.chart), [100, 200, 50], '连接前谱面上有草稿和用户自己的假音符');
+  await created.panel.connect();
+  assert.equal(created.sent.length, 1, '连接一次'); assert.equal(created.sent[0].type, 'create');
+  assert.deepEqual(fakeXs(created.sent[0].chart), [50], '载荷里只剩用户自己的假音符，草稿以正式音符发出');
+  assert.deepEqual(created.sent[0].chart.judgeLineList[0].notes.map(note => [note.positionX, formal(note)]), [[100, true], [200, true], [50, false]]);
+  assert.equal(created.onsets.draft, null, '本地草稿记录已清，不留悬空记录'); assert.ok(draftNotes(created.session).every((note, index) => index === 2 || formal(note)), '本地草稿也已转正');
+  assert.equal(created.session.collaboration, created.client, '照常进入联机'); assert.deepEqual(created.errors, [], '连接本身没报错');
+  assert.deepEqual(created.notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success']], '提示等效保留了草稿');
+  // 没有草稿：prepareChart 原样返回，谱面一个音符不动。
+  const plain = await build(false);
+  await plain.panel.connect();
+  assert.equal(plain.sent[0].type, 'create'); assert.deepEqual(fakeXs(plain.sent[0].chart), [50]); assert.deepEqual(plain.notices, []); assert.deepEqual(plain.errors, []);
+  // 加入已有房间：不调用 prepareChart，载荷里没有初始谱面，本地草稿不动。
+  const joined = await build(); let prepared = 0; joined.panel.prepareChart = () => { prepared++; }; joined.panel.invitation.value = roomInvitation;
+  await joined.panel.connect(true);
+  assert.equal(prepared, 0, '加入房间不处理草稿'); assert.equal(joined.sent[0].type, 'join'); assert.equal('chart' in joined.sent[0], false, '加入房间不发初始谱面');
+  assert.equal(joined.onsets.draft?.notes.length, 2, '本地草稿原样'); assert.deepEqual(joined.errors, []);
+  // 草稿转正失败（超大谱正忙时 session.commit 返回 false）：提示错误，不连接、不发 create，橙色音符和草稿记录都还在。
+  const failing = await build(); failing.session.commit = () => false;
+  await failing.panel.connect();
+  assert.equal(failing.sent.length, 0, '没连接、没发 create'); assert.equal(Boolean(failing.client.active), false, '没进入联机');
+  assert.deepEqual(failing.errors, [[t('audio-noteforge.s28a7e3f'), 'error']]); assert.deepEqual(failing.notices, [], '没提示保留了草稿');
+  assert.equal(failing.onsets.draft?.notes.length, 2, '草稿记录还在'); assert.deepEqual(fakeXs(failing.session.chart), [100, 200, 50], '橙色音符还在');
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

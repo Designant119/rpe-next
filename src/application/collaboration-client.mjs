@@ -13,10 +13,12 @@ export class CollaborationClient extends EventTarget {
     transport.addEventListener('state', event => { this.state = event.detail; this.changed(); });
   }
   changed() { this.dispatchEvent(new Event('change')); }
-  connect(server, profile, invitation = null, creationKey = '') {
+  // 创建房间的初始谱面会整份发给房间：调用方先用 preparedChart 交给一份处理过 NoteForge 草稿的谱面（面板的 prepareChart，等效保留草稿），
+  // 没给才取当前谱面。加入已有房间不发初始谱面（chart 为 null），preparedChart 也不用。
+  connect(server, profile, invitation = null, creationKey = '', preparedChart = null) {
     this.queue = []; this.undo = []; this.redo = []; this.requests = []; this.chat = []; this.authoritative = null; this.deferred = null;
     this.profile = cleanProfile(profile); this.server = server;
-    const chart = invitation ? null : identifyChart(this.getSession().chart);
+    const chart = invitation ? null : identifyChart(preparedChart ?? this.getSession().chart);
     try { this.transport.connect(server, invitation ? { type: 'join', ...invitation, profile: this.profile } : { type: 'create', chart, profile: this.profile, creationKey }); }
     catch (error) { this.active = false; this.state = t('collaboration-client.sc5b0820'); this.changed(); throw error; }
     this.active = true;

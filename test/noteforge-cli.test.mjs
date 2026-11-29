@@ -33,6 +33,14 @@ const featureDir = begun => { const state = { dir: '' }; state.onProgress = valu
 // 往特征目录里写半截特征的脚本正文，after 决定之后怎么收场；full 版写完整特征并产出结果。两版都回显特征目录。
 const half = after => 'mkdir -p "$features" && echo half > "$features/features.npz"; echo "features=$features"; ' + after;
 const full = 'mkdir -p "$features" && printf full > "$features/features.npz"; mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"; echo "features=$features"\n';
+// 所有 IPC handler 和合法来源：按通道名调用。contents.send 收进度（经 IPC 跑生成时主进程要往窗口发）；缓存目录指到临时目录，免得去 require('electron')。
+async function cli(context) {
+  const home = await mkdtemp(join(tmpdir(), 'rpe-nf-ipc-')); context.after(() => rm(home, { recursive: true, force: true }));
+  const handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame, send() {} }, event = { sender: contents, senderFrame: frame };
+  installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }), cacheRoot: join(home, 'noteforge-cache') });
+  return { call: (name, ...args) => handlers.get(name)(event, ...args), handlers, event };
+}
+
 // 只给取消 IPC 用的 handler 表和合法来源。
 const ipc = () => { const handlers = new Map(), frame = { url: 'rpe://app/index.html' }, contents = { mainFrame: frame }; installNoteforgeCli({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, origin: 'rpe://app', window: () => ({ webContents: contents, isDestroyed: () => false }) }); return { cancel: id => handlers.get('rpen-noteforge-cancel')({ sender: contents, senderFrame: frame }, id) }; };
 
@@ -168,16 +176,16 @@ test('NoteForge 特征缓存 IPC：统计占用与文件数，整目录清理后
   const features = join(cacheRoot, 'noteforge-features');
   await mkdir(join(features, 'abc'), { recursive: true }); await writeFile(join(features, 'abc', 'features.npz'), Buffer.alloc(2048, 1)); await mkdir(join(features, 'def')); await writeFile(join(features, 'def', 'features.npz'), Buffer.alloc(1024, 2));
   assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 3072, files: 2, path: cacheRoot });
-  assert.deepEqual(await cache({ action: 'clear' }, { sender: {}, senderFrame: {} }), { ok: false, message: '请求来源无效' }); assert.ok(existsSync(join(features, 'abc')), '越权调用不删文件');
+  assert.deepEqual(await cache({ action: 'clear' }, { sender: {}, senderFrame: {} }), { ok: false, message: '请求来源无效', code: 'source-denied' }); assert.ok(existsSync(join(features, 'abc')), '越权调用不删文件');
   // 生成中拒绝清理：Python 正往缓存里写。
   const payload = await fixture(context, 'hang'), begun = deferred(), child = trace(begun);
   const failure = runNoteforge({ ...payload, id: 'nf-cache' }, child.onProgress).catch(error => error);
-  await begun.promise; assert.deepEqual(await cache({ action: 'clear' }), { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' }); assert.ok(existsSync(join(features, 'abc')));
+  await begun.promise; assert.deepEqual(await cache({ action: 'clear' }), { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存', code: 'cache-busy' }); assert.ok(existsSync(join(features, 'abc')));
   await closeAll(); await failure;
   assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 3072, files: 2 }); assert.equal(existsSync(cacheRoot), false);
   assert.deepEqual(await cache({ action: 'status' }), { ok: true, bytes: 0, files: 0, path: cacheRoot });
   assert.deepEqual(await cache({ action: 'clear' }), { ok: true, bytes: 0, files: 0 }, '没有缓存时清理也成功');
-  assert.deepEqual(await cache({ action: 'drop' }), { ok: false, message: '不支持的缓存操作' });
+  assert.deepEqual(await cache({ action: 'drop' }), { ok: false, message: '不支持的缓存操作', code: 'cache-unsupported' });
   // 普通清理（真实统计）结束后生成恢复，不会一直被“正在清理”挡住。
   const ok = await fixture(context, 'ok');
   assert.equal((await runNoteforge({ ...ok, id: 'nf-after-clear' }, () => {})).ok, true, '清理结束后生成恢复');
@@ -358,6 +366,64 @@ test('桌面 NoteForge 启动清扫：一个目录删不掉不耽误其余的', 
     assert.deepEqual(await sweepStale({ dir, now }), [stale]);
     assert.equal(errors.length, 1); assert.ok(existsSync(locked), '删不掉的原样留着'); assert.equal(existsSync(stale), false);
   } finally { console.error = original; await chmod(locked, 0o755); }
+});
+
+test('桌面 NoteForge 经 IPC 回到渲染层的失败一律带稳定 code：参数校验、目录和 Python 路径、来源校验都不再只有一句中文 message', async context => {
+  const payload = await fixture(context, 'ok'), { call, handlers } = await cli(context), run = overrides => call('rpen-noteforge-run', { ...payload, ...overrides });
+  // 参数校验在建临时目录、起 Python 之前就拒掉。
+  const before = await nfDirs(), layout = join(payload.home, 'layout');
+  await mkdir(join(layout, 'noteforge'), { recursive: true }); await mkdir(join(layout, 'models', 'config'), { recursive: true });
+  for (const file of ['noteforge-r5.pt', 'config/r5-inference.json']) await writeFile(join(layout, 'models', file), '');
+  for (const [overrides, message, code] of [
+    [{ density: 'x' }, 'NoteForge 密度无效', 'density-invalid'], [{ density: 0 }, 'NoteForge 密度无效', 'density-invalid'],
+    [{ consensus: 0 }, 'NoteForge 采样次数无效', 'samples-invalid'], [{ consensus: 1.5 }, 'NoteForge 采样次数无效', 'samples-invalid'],
+    [{ bytes: null }, '音频过大或为空', 'audio-too-large'], [{ name: 123 }, 'NoteForge 音频文件名无效', 'audio-name-invalid'],
+    [{ root: '' }, '先填 NoteForge 目录（noteforge-infer 那一层）', 'root-missing'], [{ root: 'relative/path' }, 'NoteForge 目录必须是绝对路径', 'root-not-absolute'],
+    [{ root: payload.home }, '这个目录里没有 noteforge/ 和 models/', 'root-layout'], [{ root: layout }, '这个目录缺少 NoteForge 模型或配套文件', 'root-models'],
+    [{ python: '' }, 'Python 路径无效', 'python-invalid'],
+  ]) assert.deepEqual(await run(overrides), { ok: false, message, code }, JSON.stringify(overrides));
+  // 占比校验在建临时目录之后、起 Python 之前：目录随即清掉，Python 没被启动。
+  assert.deepEqual(await run({ style: { hold: 2 } }), { ok: false, message: 'NoteForge 键型占比无效', code: 'ratio-invalid' });
+  assert.equal(existsSync(payload.started), false); assert.deepEqual(await nfDirs(), before);
+  // 来源校验失败（所有通道同一种结果）同样带 code。
+  for (const name of ['rpen-noteforge-run', 'rpen-noteforge-probe', 'rpen-noteforge-cache', 'rpen-noteforge-locate']) {
+    assert.deepEqual(await handlers.get(name)({ sender: {}, senderFrame: {} }, {}), { ok: false, message: '请求来源无效', code: 'source-denied' }, name);
+  }
+});
+
+test('桌面 NoteForge Python 起不来、非零退出、没产出音符：失败带 code，系统错误、stderr 最后一行和退出码放进 detail', async context => {
+  const payload = await fixture(context, 'ok'), { call } = await cli(context), run = overrides => call('rpen-noteforge-run', overrides);
+  // 起不来：spawn 的系统错误（ENOENT 之类，操作系统给的原文）进 detail，渲染层按语言把它嵌进文案。
+  const missing = await run({ ...payload, python: join(payload.home, 'no-such-python') });
+  assert.equal(missing.code, 'python-start-failed'); assert.match(missing.message, /^起不来 Python：/);
+  assert.ok(missing.detail.length > 0); assert.equal(missing.message, '起不来 Python：' + missing.detail);
+  // 非零退出且有 stderr：message 是最后一行，detail 里退出码和这一行都有。
+  const boom = await run(await withScript(payload, 'printf "warn\\nboom: model missing\\n" >&2; exit 3\n', 'boom'));
+  assert.deepEqual(boom, { ok: false, message: 'boom: model missing', code: 'noteforge-failed', detail: { exit: 3, stderr: 'boom: model missing' } });
+  // 非零退出但没有 stderr：只剩退出码。
+  assert.deepEqual(await run(await withScript(payload, 'exit 3\n', 'silent')), { ok: false, message: 'NoteForge 退出码 3', code: 'noteforge-failed', detail: { exit: 3, stderr: null } });
+  // 退出码 0 但一个音符都没有。
+  await writeFile(join(payload.home, 'events.json'), JSON.stringify({ events: [], duration_us: 4000000, mode: 'phira' }));
+  assert.deepEqual(await run(await withScript(payload, 'mkdir -p "$out" && cp "$(dirname "$0")/events.json" "$out/draft-events.json"\n', 'empty')), { ok: false, message: 'NoteForge 没有产出音符', code: 'no-notes' });
+});
+
+test('桌面 NoteForge 环境检测的失败带 code：Python 起不来带系统错误，依赖不完整带 stderr 最后一行（没有 stderr 时为空串）', async context => {
+  const payload = await fixture(context, 'ok'), { call } = await cli(context), probe = python => call('rpen-noteforge-probe', { root: payload.root, python });
+  const missing = await probe(join(payload.home, 'no-such-python'));
+  assert.equal(missing.code, 'python-start-failed'); assert.equal(missing.message, '起不来 Python：' + missing.detail); assert.ok(missing.detail.length > 0);
+  const deps = 'ModuleNotFoundError: No module named "torch"';
+  assert.deepEqual(await probe((await withScript(payload, `printf "%s\\n" '${deps}' >&2; exit 1\n`, 'deps')).python), { ok: false, message: deps, code: 'python-deps-missing', detail: deps });
+  assert.deepEqual(await probe((await withScript(payload, 'exit 1\n', 'quiet')).python), { ok: false, message: 'Python 依赖不完整', code: 'python-deps-missing', detail: '' });
+  assert.deepEqual(await probe(''), { ok: false, message: 'Python 路径无效', code: 'python-invalid' });
+  const fine = (await withScript(payload, 'exit 0\n', 'fine')).python;
+  assert.deepEqual(await probe(fine), { ok: true, pythonPath: fine, root: payload.root }, '退出码 0：检测通过');
+});
+
+test('桌面 NoteForge 主进程的失败 code 和渲染层的文案表一致：主进程新增 code 没补文案、或文案表多出没用的 code，都在这里报出来', async () => {
+  const source = await readFile(new URL('../desktop/noteforge-cli.cjs', import.meta.url), 'utf8');
+  const produced = [...new Set([...source.matchAll(/fail\('([a-z-]+)'|code: '([a-z-]+)'/g)].map(match => match[1] ?? match[2]))].sort();
+  const { CLI_FAILURES } = await import('../src/platform/noteforge.mjs');
+  assert.deepEqual(produced, Object.keys(CLI_FAILURES).sort());
 });
 
 test('桌面 NoteForge 退出与清扫在 main.cjs 里的接线：closeAll 进退出的收尾，窗口 destroyed 也接上，启动时清扫，不再有没人等的 before-quit 清理', async () => {

@@ -2,6 +2,7 @@ import { ONSET_DETECTORS } from '../core/audio-onsets.mjs';
 import { localPreferences } from '../platform/local-preferences.mjs';
 import { MAPPER_MODELS } from '../core/audio-mapper.mjs';
 import { noteforgeBeatToSeconds, noteforgeSecondsToBeat } from '../core/noteforge.mjs';
+import { cliFailureMessage } from '../platform/noteforge.mjs';
 import { beatValue, formatBeat, fromNumber, parseBeat } from '../core/beat.mjs';
 import { evaluateNumericExpression } from '../core/numeric-expression.mjs';
 import { t } from '../i18n.mjs';
@@ -121,7 +122,8 @@ export class AudioOnsetsPanel {
       // 清理是异步的（统计占用加整目录删除）：期间“预览/生成”会被主进程拒掉，这里同步禁用，结束再恢复。
       this.cleaningCache = true; this.render();
       try {
-        const result = await globalThis.rpenNoteforge.cache('clear'); if (!result?.ok) throw Error(result?.message ?? '');
+        // 主进程拒绝（生成中、不支持的操作）带稳定 code：换成当前语言的文案；没有 code 的照旧透出 message。
+        const result = await globalThis.rpenNoteforge.cache('clear'); if (!result?.ok) throw Error(cliFailureMessage(result));
         this.cacheBytes = 0; this.statusText = t('audio-noteforge.saddeb9b', { p0: (result.bytes / 1024 ** 2).toFixed(1) });
       } finally { this.cleaningCache = false; this.render(); }
     });

@@ -258,6 +258,77 @@ test('桌面 NoteForge 清理特征缓存期间生成被拒：主进程带 code 
   await assert.rejects(analyze(), { message: 'boom' }); assert.deepEqual(calls.cancel, []);
 });
 
+test('桌面 NoteForge 主进程失败的文案按 code 本地化：英文界面不再出现主进程的中文 message，中文界面文案不变，Python 和系统的原文照嵌', async context => {
+  context.after(() => setLocale('zh-CN')); setLocale('zh-CN');
+  // 主进程每种失败的样本（desktop/noteforge-cli.cjs）：message 是它的中文回退，detail 是 Python、系统给的原文。
+  const samples = [
+    { code: 'source-denied', message: '请求来源无效' }, { code: 'root-missing', message: '先填 NoteForge 目录（noteforge-infer 那一层）' },
+    { code: 'root-not-absolute', message: 'NoteForge 目录必须是绝对路径' }, { code: 'root-layout', message: '这个目录里没有 noteforge/ 和 models/' },
+    { code: 'root-models', message: '这个目录缺少 NoteForge 模型或配套文件' }, { code: 'python-invalid', message: 'Python 路径无效' },
+    { code: 'audio-too-large', message: '音频过大或为空' }, { code: 'density-invalid', message: 'NoteForge 密度无效' }, { code: 'samples-invalid', message: 'NoteForge 采样次数无效' },
+    { code: 'audio-name-invalid', message: 'NoteForge 音频文件名无效' }, { code: 'ratio-invalid', message: 'NoteForge 键型占比无效' }, { code: 'stopped', message: 'NoteForge 已停止' },
+    { code: 'no-notes', message: 'NoteForge 没有产出音符' }, { code: 'probe-timeout', message: 'Python 环境检测超时' },
+    { code: 'cache-cleaning', message: 'NoteForge 特征缓存正在清理，清理结束后再预览或生成' },
+    { code: 'python-start-failed', message: '起不来 Python：spawn python ENOENT', detail: 'spawn python ENOENT' },
+    { code: 'python-deps-missing', message: 'Python 依赖不完整', detail: '' },
+    { code: 'noteforge-failed', message: 'NoteForge 退出码 3', detail: { exit: 3, stderr: null } },
+    { code: 'noteforge-failed', message: 'boom: model missing', detail: { exit: 3, stderr: 'boom: model missing' } },
+  ];
+  let result; const calls = bridge(context, async () => result), controller = new AbortController(), analyze = () => new LocalNoteforge().analyze(buffer(), options, controller.signal);
+  // 修复前只有 cache-cleaning 会换文案：其余失败在英文界面原样显示这里的中文 message。
+  for (const sample of samples) {
+    result = { ok: false, ...sample };
+    setLocale('zh-CN');
+    assert.equal(await analyze().catch(error => error.message), sample.message, `${sample.code}：中文界面文案不变`);
+    setLocale('en-US');
+    const english = await analyze().catch(error => error.message);
+    assert.doesNotMatch(english, /[\u4e00-\u9fff]/, `${sample.code}：英文界面不再出现主进程的中文`); assert.ok(english.length > 0);
+    if (typeof sample.detail === 'string' && sample.detail) assert.ok(english.includes(sample.detail), `${sample.code}：系统错误的原文照嵌`);
+  }
+  // Python 自己的 stderr 不翻译，原样显示；退出码按语言组织。
+  result = { ok: false, message: 'boom: model missing', code: 'noteforge-failed', detail: { exit: 3, stderr: 'boom: model missing' } };
+  assert.equal(await analyze().catch(error => error.message), 'boom: model missing');
+  result = { ok: false, message: 'NoteForge 退出码 3', code: 'noteforge-failed', detail: { exit: 3, stderr: null } };
+  assert.equal(await analyze().catch(error => error.message), t('audio-noteforge.sdb3742f', { p0: 3 }));
+  assert.deepEqual(calls.cancel, [], '失败不误发 cancel');
+});
+
+test('桌面 NoteForge 环境检测失败按 code 本地化：英文界面不再显示主进程的中文，Python 的 stderr 原样显示', async context => {
+  context.after(() => setLocale('zh-CN')); setLocale('zh-CN');
+  bridge(context, async () => ({ ok: true }));
+  let result = { ok: false, message: 'Python 依赖不完整', code: 'python-deps-missing', detail: '' };
+  globalThis.rpenNoteforge.probe = async () => result;
+  const probe = () => new LocalNoteforge().probe({ noteforgeRoot: '/opt/noteforge-infer', noteforgePython: 'python' });
+  assert.equal((await probe()).message, 'Python 依赖不完整');
+  setLocale('en-US');
+  let info = await probe(); assert.equal(info.ready, false); assert.equal(info.message, t('audio-noteforge.s5eeaf28')); assert.doesNotMatch(info.message, /[\u4e00-\u9fff]/);
+  result = { ok: false, message: 'ModuleNotFoundError: No module named "torch"', code: 'python-deps-missing', detail: 'ModuleNotFoundError: No module named "torch"' };
+  assert.equal((await probe()).message, 'ModuleNotFoundError: No module named "torch"', 'Python 自己的报错原样显示');
+  result = { ok: false, message: '起不来 Python：spawn python ENOENT', code: 'python-start-failed', detail: 'spawn python ENOENT' };
+  info = await probe(); assert.equal(info.message, t('audio-noteforge.sfabc7a4', { p0: 'spawn python ENOENT' })); assert.ok(info.message.endsWith('spawn python ENOENT'));
+  result = { ok: false, message: '请求来源无效', code: 'source-denied' }; assert.doesNotMatch((await probe()).message, /[\u4e00-\u9fff]/);
+  result = { ok: true }; assert.equal((await probe()).ready, true);
+});
+
+test('NoteForge 面板清缓存被主进程拒绝且带 code（生成中、不支持的操作）：提示当前语言的原因，中文界面文案不变', async context => {
+  fakeDom(context);
+  const previousConfirm = globalThis.confirm; globalThis.confirm = () => true; context.after(() => { if (previousConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = previousConfirm; });
+  context.after(() => setLocale('zh-CN')); setLocale('en-US');
+  const refusal = { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存', code: 'cache-busy' }, calls = cacheBridge(context, refusal), onsets = stubOnsets(), notices = [], panel = new AudioOnsetsPanel(onsets, { original: {} }, (...args) => notices.push(args));
+  const clear = () => buttonsWith(panel, t('audio-noteforge.s40e95c2'))[0];
+  await settle(); assert.equal(clear().disabled, false);
+  // 修复前面板把主进程的 message 原样抛给 button()：英文界面看到的是这句中文。
+  await clear().onclick(); assert.deepEqual(calls, ['status', 'clear']);
+  assert.deepEqual(notices, [[t('audio-noteforge.s98a6dd7'), 'error']]); assert.doesNotMatch(panel.statusText, /[\u4e00-\u9fff]/);
+  Object.assign(refusal, { message: '不支持的缓存操作', code: 'cache-unsupported' }); await clear().onclick();
+  assert.deepEqual(notices[1], [t('audio-noteforge.s0a6c161'), 'error']);
+  // 切回中文后让面板重绘一次（真实界面切语言会整体重绘），再按中文标签找按钮。
+  setLocale('zh-CN'); onsets.dispatchEvent(new Event('change'));
+  Object.assign(refusal, { message: 'NoteForge 正在生成，结束后再清理缓存', code: 'cache-busy' }); await clear().onclick();
+  assert.deepEqual(notices[2], ['NoteForge 正在生成，结束后再清理缓存', 'error'], '中文界面文案不变');
+  assert.ok(elements(panel.host).map(element => element.textContent).includes(t('audio-noteforge.se9eec1d', { p0: '3.5' })), '清理失败占用保持原值');
+});
+
 test('NoteForge 面板清理特征缓存期间“预览/生成”和清理按钮禁用，清理结束或被拒后恢复；同一按钮充当“保留草稿”时不碰缓存，不禁用', async context => {
   fakeDom(context);
   const previousConfirm = globalThis.confirm; globalThis.confirm = () => true; context.after(() => { if (previousConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = previousConfirm; });

@@ -6,6 +6,39 @@ import { t } from '../i18n.mjs';
 const POLL_INTERVAL = 2000;
 const MAX_WAIT = 45 * 60 * 1000;
 
+// 桌面 CLI 的主进程没有 i18n，它的 message 是硬编码中文：会显示给用户的失败都带稳定 code，这里按 code 换成当前语言的文案。
+// detail 是 Python、系统给出的原文（stderr 最后一行、spawn 的系统错误），照原样嵌进文案；不认识的 code（旧版主进程、文件系统的 ENOENT 之类）照旧透出 message。
+// 主进程每新增一个 code 都要在这里有对应文案：test/noteforge-cli.test.mjs 核对两边的 code 集合一致。
+export const CLI_FAILURES = {
+  'source-denied': () => t('audio-noteforge.scd315f3'),
+  'root-missing': () => t('audio-noteforge.sa9ae473'),
+  'root-not-absolute': () => t('audio-noteforge.sf2f645a'),
+  'root-layout': () => t('audio-noteforge.s43f5d56'),
+  'root-models': () => t('audio-noteforge.s0ab7ead'),
+  'python-invalid': () => t('audio-noteforge.s6da1425'),
+  'cache-cleaning': () => t('audio-noteforge.s1fae47b9'),
+  'audio-too-large': () => t('audio-noteforge.s487ca02'),
+  'density-invalid': () => t('audio-noteforge.s1936755'),
+  'samples-invalid': () => t('audio-noteforge.s5e0e8ca'),
+  'audio-name-invalid': () => t('audio-noteforge.s4224157'),
+  'ratio-invalid': () => t('audio-noteforge.sa051f8d'),
+  stopped: () => t('audio-noteforge.s81178e8'),
+  'python-start-failed': detail => t('audio-noteforge.sfabc7a4', { p0: detail }),
+  'probe-timeout': () => t('audio-noteforge.scaf7b7a'),
+  // 环境检测没过：有 stderr 就显示 Python 自己的报错，没有才说依赖不完整。
+  'python-deps-missing': detail => detail || t('audio-noteforge.s5eeaf28'),
+  // 生成失败：有 stderr 就显示最后一行（Python 的 traceback 结尾），没有才报退出码。
+  'noteforge-failed': detail => detail?.stderr || t('audio-noteforge.sdb3742f', { p0: detail?.exit }),
+  'no-notes': () => t('audio-noteforge.saf60c61'),
+  'cache-unsupported': () => t('audio-noteforge.s0a6c161'),
+  'cache-busy': () => t('audio-noteforge.s98a6dd7'),
+};
+// 主进程的失败结果（{ ok: false, message, code?, detail? }）换成给用户看的文字；没有 code 或不认识就用 message，再没有用 fallback。
+export function cliFailureMessage(result, fallback = '') {
+  const render = Object.hasOwn(CLI_FAILURES, result?.code) ? CLI_FAILURES[result.code] : null;
+  return render ? render(result.detail) : result?.message ?? fallback;
+}
+
 const sleep = (milliseconds, signal) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, milliseconds);
   const abort = () => { clearTimeout(timer); reject(Object.assign(Error(t('audio-noteforge.s2d7c9f3')), { name: 'AbortError' })); };
@@ -99,7 +132,7 @@ export class LocalNoteforge {
   async probe(options) {
     if (globalThis.rpenNoteforge?.probe) {
       const result = await globalThis.rpenNoteforge.probe({ root: options.noteforgeRoot, python: options.noteforgePython });
-      return { ready: Boolean(result?.ok), message: result?.ok ? t('audio-noteforge.s1e6b9d3') : result?.message ?? t('audio-noteforge.s4f9c1d6', { p0: '' }) };
+      return { ready: Boolean(result?.ok), message: result?.ok ? t('audio-noteforge.s1e6b9d3') : cliFailureMessage(result, t('audio-noteforge.s4f9c1d6', { p0: '' })) };
     }
     const payload = await this.request('/v1/health', options, { method: 'GET' });
     return { ready: Boolean(payload?.ready), message: payload?.ready ? t('audio-noteforge.s0e5b7a2') : t('audio-noteforge.s4f9c1d6', { p0: payload?.reason ?? payload?.missing?.join(', ') ?? '' }) , ...payload };
@@ -131,8 +164,8 @@ export class LocalNoteforge {
         const bytes = await blob.arrayBuffer();
         const timing = windowed ? sliceTiming(options.timing, offsetMs, lengthMs) : (Array.isArray(options.timing) ? options.timing : []);
         const result = await runCli(() => cli({ id, root: options.noteforgeRoot, python: options.noteforgePython, density: options.noteforgeLevel, consensus: options.noteforgeSamples, device: options.noteforgeDevice ?? 'auto', style, timing, bytes, name: 'chart.wav' }), { signal, cancel: () => globalThis.rpenNoteforge.cancel(id).catch(() => {}), timeoutMs: MAX_WAIT });
-        // 主进程的 message 是硬编码中文；清理缓存期间的拒绝带稳定 code，这里换成当前语言的文案。
-        if (!result?.ok) throw Error(result?.code === 'cache-cleaning' ? t('audio-noteforge.s1fae47b9') : result?.message ?? t('audio-noteforge.s2c8f4a6', { p0: 'cli' }));
+        // 主进程的 message 是硬编码中文：失败带稳定 code 时换成当前语言的文案（见 cliFailureMessage），没有 code 的照旧透出 message。
+        if (!result?.ok) throw Error(cliFailureMessage(result, t('audio-noteforge.s2c8f4a6', { p0: 'cli' })));
         const notes = capChords(offsetMs ? result.notes.map(note => ({ ...note, time_ms: Number(note.time_ms) + offsetMs, ...(Number.isFinite(note.end_ms) ? { end_ms: Number(note.end_ms) + offsetMs } : {}) })) : result.notes, options.noteforgeMaxChord);
         return { engine: 'noteforge-cli', notes, draftId: 'cli', revision: 0, mode: result.mode ?? 'phira', warnings: [], cacheHit: false };
       } finally { off?.(); }

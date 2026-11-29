@@ -9,7 +9,13 @@ const { existsSync } = require('node:fs');
 
 const running = new Map();
 const MAX_AUDIO = 256 * 1024 * 1024, MAX_STDERR = 4000;
-const stopped = () => Error('NoteForge 已停止');
+// 主进程没有渲染层的 i18n：会到达渲染层的失败一律带稳定 code，渲染层按 code 换成当前语言的文案（src/platform/noteforge.mjs 的 CLI_FAILURES）。
+// detail 是 Python、系统给出的原文（stderr 最后一行、spawn 的系统错误）；message 是中文回退，留给日志和不认识 code 的旧渲染层。
+const fail = (code, message, detail) => Object.assign(Error(message), { code, ...(detail === undefined ? {} : { detail }) });
+const stopped = () => fail('stopped', 'NoteForge 已停止');
+// IPC 把抛出的失败带回渲染层：有 code / detail 才带上（文件系统错误的 code 是 ENOENT 这类，渲染层不认识，照旧透出 message）。
+const failure = error => ({ ok: false, message: String(error?.message ?? error), ...(error?.code ? { code: error.code } : {}), ...(error?.detail === undefined ? {} : { detail: error.detail }) });
+const denied = () => ({ ok: false, message: '请求来源无效', code: 'source-denied' });
 // 每次生成的临时目录都建在这个前缀下，启动清扫按它认。
 const TEMP_PREFIX = 'rpen-nf-';
 // 启动清扫只删这么久没动过的 rpen-nf-* 目录。清扫在窗口建起来、起任何任务之前跑完，一次生成也就跑几分钟，
@@ -30,15 +36,15 @@ async function measureCache(root) {
 }
 
 function checkRoot(root) {
-  if (typeof root !== 'string' || !root || root.length > 400) throw Error('先填 NoteForge 目录（noteforge-infer 那一层）');
-  if (!isAbsolute(root)) throw Error('NoteForge 目录必须是绝对路径');
-  if (!existsSync(join(root, 'noteforge')) || !existsSync(join(root, 'models'))) throw Error('这个目录里没有 noteforge/ 和 models/');
-  if (!existsSync(join(root, 'models', 'noteforge-r5.pt')) || !existsSync(join(root, 'models', 'config', 'r5-inference.json')) || !existsSync(join(root, 'models', 'mert2-source'))) throw Error('这个目录缺少 NoteForge 模型或配套文件');
+  if (typeof root !== 'string' || !root || root.length > 400) throw fail('root-missing', '先填 NoteForge 目录（noteforge-infer 那一层）');
+  if (!isAbsolute(root)) throw fail('root-not-absolute', 'NoteForge 目录必须是绝对路径');
+  if (!existsSync(join(root, 'noteforge')) || !existsSync(join(root, 'models'))) throw fail('root-layout', '这个目录里没有 noteforge/ 和 models/');
+  if (!existsSync(join(root, 'models', 'noteforge-r5.pt')) || !existsSync(join(root, 'models', 'config', 'r5-inference.json')) || !existsSync(join(root, 'models', 'mert2-source'))) throw fail('root-models', '这个目录缺少 NoteForge 模型或配套文件');
 }
 
 function checkPaths(root, python) {
   checkRoot(root);
-  if (typeof python !== 'string' || !python || python.length > 400) throw Error('Python 路径无效');
+  if (typeof python !== 'string' || !python || python.length > 400) throw fail('python-invalid', 'Python 路径无效');
 }
 
 // 特征由传给 Python 的三样模型文件决定：按相对路径记每个文件的 size+mtime 进缓存键，模型原地升级后同一段音频不再命中旧特征。
@@ -54,14 +60,16 @@ async function modelIdentity(root) {
   return parts.join('\n');
 }
 
+// stderr 最后一行：Python 自己的报错（traceback 的结尾、ModuleNotFoundError 之类），没有就返回空串。
+const lastLine = stderr => stderr.trim().split('\n').slice(-1)[0];
 function probePython(root, python) {
   return new Promise((resolve, reject) => {
     const child = spawn(python, ['-c', 'import torch, transformers, numpy, safetensors, yaml'], { cwd: root, windowsHide: true });
     let stderr = '';
-    const timer = setTimeout(() => { child.kill(); reject(Error('Python 环境检测超时')); }, 90000);
+    const timer = setTimeout(() => { child.kill(); reject(fail('probe-timeout', 'Python 环境检测超时')); }, 90000);
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', error => { clearTimeout(timer); reject(Error('起不来 Python：' + error.message)); });
-    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(Error(stderr.trim().split('\n').slice(-1)[0] || 'Python 依赖不完整')); });
+    child.on('error', error => { clearTimeout(timer); reject(fail('python-start-failed', '起不来 Python：' + error.message, error.message)); });
+    child.on('close', code => { clearTimeout(timer); if (code === 0) return resolve(); const line = lastLine(stderr); reject(fail('python-deps-missing', line || 'Python 依赖不完整', line)); });
   });
 }
 
@@ -88,13 +96,13 @@ async function runNoteforge(payload, onProgress = () => {}) {
   const { root, python, density, consensus, device, style, timing, bytes, name, cacheRoot } = payload;
   checkPaths(root, python);
   // 清理缓存的 rm 进行到一半时不能再起新任务：Python 会往正在删除的目录里写特征。带 code，渲染层据此本地化。
-  if (cleaningCache) throw Object.assign(Error('NoteForge 特征缓存正在清理，清理结束后再预览或生成'), { code: 'cache-cleaning' });
-  if (!bytes || bytes.byteLength > MAX_AUDIO) throw Error('音频过大或为空');
+  if (cleaningCache) throw fail('cache-cleaning', 'NoteForge 特征缓存正在清理，清理结束后再预览或生成');
+  if (!bytes || bytes.byteLength > MAX_AUDIO) throw fail('audio-too-large', '音频过大或为空');
   const densityValue = Number(density), consensusValue = Number(consensus);
-  if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw Error('NoteForge 密度无效');
-  if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw Error('NoteForge 采样次数无效');
+  if (!Number.isFinite(densityValue) || densityValue < .1 || densityValue > 60) throw fail('density-invalid', 'NoteForge 密度无效');
+  if (!Number.isInteger(consensusValue) || consensusValue < 1 || consensusValue > 16) throw fail('samples-invalid', 'NoteForge 采样次数无效');
   // 音频名会在建临时目录之后才用来拼路径：类型不对要在 mkdtemp 之前就拒掉，别先建了目录再靠 finally 收拾。
-  if (name != null && typeof name !== 'string') throw Error('NoteForge 音频文件名无效');
+  if (name != null && typeof name !== 'string') throw fail('audio-name-invalid', 'NoteForge 音频文件名无效');
   // 先登记再建目录，closeAll() 才拦得住还没起子进程的任务；done 在临时目录删掉之后才结束。
   const job = { dir: null, child: null, reject: null, stopped: false }, key = payload.id || 'nf' + Math.random().toString(16).slice(2);
   job.exited = new Promise(resolve => { job.exit = resolve; }); job.done = new Promise(resolve => { job.finish = resolve; });
@@ -109,7 +117,7 @@ async function runNoteforge(payload, onProgress = () => {}) {
     const out = join(dir, 'out');
     await writeFile(audio, Buffer.from(bytes));
     const wanted = {};
-    for (const name of ['hold', 'flick', 'drag']) if (style && style[name] != null) { const value = Number(style[name]); if (!Number.isFinite(value) || value < 0 || value > 1) throw Error('NoteForge 键型占比无效'); wanted[name] = value; }
+    for (const name of ['hold', 'flick', 'drag']) if (style && style[name] != null) { const value = Number(style[name]); if (!Number.isFinite(value) || value < 0 || value > 1) throw fail('ratio-invalid', 'NoteForge 键型占比无效'); wanted[name] = value; }
     const curvePath = Object.keys(wanted).length ? join(dir, 'density-curve.json') : null;
     if (curvePath) await writeFile(curvePath, JSON.stringify([{ start_s: 0, end_s: 1e9, density: densityValue }]));
     const timingParts = Array.isArray(timing) ? timing.filter(part => Number.isFinite(part?.start_ms) && Number.isFinite(part?.bpm) && part.bpm > 0).sort((a, b) => a.start_ms - b.start_ms) : [];
@@ -128,12 +136,13 @@ async function runNoteforge(payload, onProgress = () => {}) {
       child.stdout.on('data', chunk => { stdout += chunk; flush(); });
       // stderr 可能刷个没完（warning、traceback），只留尾部一段；报错取最后一行够用。
       child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-MAX_STDERR); onProgress(String(chunk).trim().slice(-300)); });
-      child.on('error', error => { job.exit(); rejectPromise(Error('起不来 Python：' + error.message)); });
-      child.on('close', code => { job.exit(); stdout += '\n'; flush(); code === 0 ? resolvePromise(code) : rejectPromise(Error(stderr.trim().split('\n').slice(-1)[0] || 'NoteForge 退出码 ' + code)); });
+      // 非零退出：有 stderr 就报最后一行（Python 自己的报错），没有就报退出码；两者都放进 detail，渲染层按语言组织文案。
+      child.on('error', error => { job.exit(); rejectPromise(fail('python-start-failed', '起不来 Python：' + error.message, error.message)); });
+      child.on('close', code => { job.exit(); stdout += '\n'; flush(); if (code === 0) return resolvePromise(code); const line = lastLine(stderr); rejectPromise(fail('noteforge-failed', line || 'NoteForge 退出码 ' + code, { exit: code, stderr: line || null })); });
     });
     const file = await readFile(join(out, 'draft-events.json'), 'utf8');
     const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
-    if (!notes.length) throw Error('NoteForge 没有产出音符');
+    if (!notes.length) throw fail('no-notes', 'NoteForge 没有产出音符');
     ok = true;
     return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };
   } finally {
@@ -192,22 +201,22 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot, me
   // 特征缓存默认放在 userData/noteforge-cache；测试可以传入临时目录，也可以把统计占用换成可控的慢版本。
   const cacheAt = () => cacheRoot ?? join(require('electron').app.getPath('userData'), 'noteforge-cache');
   ipcMain.handle('rpen-noteforge-locate', async event => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    if (!permitted(event)) return denied();
     return { ok: true, root: locateRoot() };
   });
   ipcMain.handle('rpen-noteforge-chooseRoot', async event => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    if (!permitted(event)) return denied();
     const result = await require('electron').dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return { ok: true, path: result.canceled ? null : result.filePaths[0] ?? null };
   });
   ipcMain.handle('rpen-noteforge-choosePython', async event => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    if (!permitted(event)) return denied();
     const result = await require('electron').dialog.showOpenDialog(getWindow(), { properties: ['openFile'], filters: process.platform === 'win32' ? [{ name: 'Python', extensions: ['exe'] }] : [] });
     return { ok: true, path: result.canceled ? null : result.filePaths[0] ?? null };
   });
   ipcMain.handle('rpen-noteforge-probe', async (event, { root, python } = {}) => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
-    try { checkPaths(root, python); await probePython(root, python); return { ok: true, pythonPath: python, root }; } catch (error) { return { ok: false, message: String(error.message) }; }
+    if (!permitted(event)) return denied();
+    try { checkPaths(root, python); await probePython(root, python); return { ok: true, pythonPath: python, root }; } catch (error) { return failure(error); }
   });
   ipcMain.handle('rpen-noteforge-cancel', async (event, id) => {
     if (!permitted(event)) return { ok: false };
@@ -217,30 +226,30 @@ function installNoteforgeCli({ ipcMain, origin, window: getWindow, cacheRoot, me
     return { ok: true };
   });
   ipcMain.handle('rpen-noteforge-run', async (event, payload = {}) => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    if (!permitted(event)) return denied();
     try { return await runNoteforge({ ...payload, cacheRoot: cacheAt() }, value => send({ id: payload.id, message: value })); }
-    // 失败结果带上 code（如 cache-cleaning）：渲染层按它挑本地化文案，message 只是回退。
-    catch (error) { return { ok: false, message: String(error?.message ?? error), ...(error?.code ? { code: error.code } : {}) }; }
+    // 失败结果带上 code / detail：渲染层按 code 挑本地化文案，message 只是回退。
+    catch (error) { return failure(error); }
   });
   // status 只统计占用；clear 整目录删掉。生成中拒绝清理：Python 正往缓存里写。
   ipcMain.handle('rpen-noteforge-cache', async (event, { action } = {}) => {
-    if (!permitted(event)) return { ok: false, message: '请求来源无效' };
+    if (!permitted(event)) return denied();
     const root = cacheAt();
     try {
       if (action === 'status') return { ok: true, ...await measure(root) };
-      if (action !== 'clear') return { ok: false, message: '不支持的缓存操作' };
-      if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' };
+      if (action !== 'clear') return { ok: false, message: '不支持的缓存操作', code: 'cache-unsupported' };
+      if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存', code: 'cache-busy' };
       // 确认没有生成任务后立刻登记清理，不等统计占用：大缓存的统计要几秒，这期间点“预览”会起 Python 往正在删的目录里写特征。
       // runNoteforge 查 cleaningCache 和登记进 running 之间没有 await，所以过了这一行再起的任务一定被它拒掉。
       cleaningCache++;
       try {
         const { bytes, files } = await measure(root);
         // 统计让出过事件循环：删之前再确认一次没有生成任务。
-        if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存' };
+        if (running.size) return { ok: false, message: 'NoteForge 正在生成，结束后再清理缓存', code: 'cache-busy' };
         await rm(root, { recursive: true, force: true });
         return { ok: true, bytes, files };
       } finally { cleaningCache--; }
-    } catch (error) { return { ok: false, message: String(error?.message ?? error) }; }
+    } catch (error) { return failure(error); }
   });
 }
 

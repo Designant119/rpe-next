@@ -273,6 +273,9 @@ test('桌面 NoteForge 主进程失败的文案按 code 本地化：英文界面
     { code: 'python-deps-missing', message: 'Python 依赖不完整', detail: '' },
     { code: 'noteforge-failed', message: 'NoteForge 退出码 3', detail: { exit: 3, stderr: null } },
     { code: 'noteforge-failed', message: 'boom: model missing', detail: { exit: 3, stderr: 'boom: model missing' } },
+    { code: 'no-output', message: 'NoteForge 没有产出结果：Python 正常退出，但没有生成 draft-events.json', detail: { file: 'draft-events.json', produced: [] } },
+    { code: 'no-output', message: 'NoteForge 没有产出结果：Python 正常退出，但没有生成 draft-events.json（输出目录里只有 notes.json）', detail: { file: 'draft-events.json', produced: ['notes.json'] } },
+    { code: 'bad-output', message: 'NoteForge 产出的结果不是合法 JSON，无法解析（Unexpected token）。文件开头：<html>oops', detail: { file: 'draft-events.json', reason: 'Unexpected token', bytes: 11, head: '<html>oops' } },
   ];
   let result; const calls = bridge(context, async () => result), controller = new AbortController(), analyze = () => new LocalNoteforge().analyze(buffer(), options, controller.signal);
   // 修复前只有 cache-cleaning 会换文案：其余失败在英文界面原样显示这里的中文 message。
@@ -290,6 +293,14 @@ test('桌面 NoteForge 主进程失败的文案按 code 本地化：英文界面
   assert.equal(await analyze().catch(error => error.message), 'boom: model missing');
   result = { ok: false, message: 'NoteForge 退出码 3', code: 'noteforge-failed', detail: { exit: 3, stderr: null } };
   assert.equal(await analyze().catch(error => error.message), t('audio-noteforge.sdb3742f', { p0: 3 }));
+  // 退出码 0 却没有产物 / 产物坏了：修复前英文界面看到的是 "ENOENT: no such file…"、"Unexpected token…" 这类原文；现在是本地化文案，诊断细节照带。
+  setLocale('en-US');
+  result = { ok: false, message: 'NoteForge 没有产出结果：Python 正常退出，但没有生成 draft-events.json（输出目录里只有 notes.json）', code: 'no-output', detail: { file: 'draft-events.json', produced: ['notes.json'] } };
+  const missing = await analyze().catch(error => error.message);
+  assert.match(missing, /did not write draft-events\.json/); assert.ok(missing.includes('notes.json'), '输出目录里实际有什么留在提示里');
+  result = { ok: false, message: 'NoteForge 产出的结果不是合法 JSON，无法解析（Unexpected token）。文件开头：<html>oops', code: 'bad-output', detail: { file: 'draft-events.json', reason: 'Unexpected token', bytes: 11, head: '<html>oops' } };
+  const corrupted = await analyze().catch(error => error.message);
+  assert.match(corrupted, /not valid JSON/); assert.ok(corrupted.includes('Unexpected token') && corrupted.includes('<html>oops'), '解析错误和文件开头留在提示里');
   assert.deepEqual(calls.cancel, [], '失败不误发 cancel');
 });
 

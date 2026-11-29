@@ -140,8 +140,23 @@ async function runNoteforge(payload, onProgress = () => {}) {
       child.on('error', error => { job.exit(); rejectPromise(fail('python-start-failed', '起不来 Python：' + error.message, error.message)); });
       child.on('close', code => { job.exit(); stdout += '\n'; flush(); if (code === 0) return resolvePromise(code); const line = lastLine(stderr); rejectPromise(fail('noteforge-failed', line || 'NoteForge 退出码 ' + code, { exit: code, stderr: line || null })); });
     });
-    const file = await readFile(join(out, 'draft-events.json'), 'utf8');
-    const data = JSON.parse(file), notes = Array.isArray(data.events) ? data.events : [];
+    // 退出码 0 之后读产物。临时目录在 finally 里就删了：读不到、解析不了时能留下的诊断信息只有这条错误，所以带上输出目录里实际有什么、
+    // 文件开头是什么，而不是把 readFile 的 ENOENT、JSON.parse 的 SyntaxError 原样抛给界面。
+    const output = join(out, 'draft-events.json');
+    let file;
+    try { file = await readFile(output, 'utf8'); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const produced = (await readdir(out).catch(() => [])).sort();
+      throw fail('no-output', 'NoteForge 没有产出结果：Python 正常退出，但没有生成 draft-events.json' + (produced.length ? '（输出目录里只有 ' + produced.join(', ') + '）' : ''), { file: 'draft-events.json', produced });
+    }
+    const head = file.slice(0, 120).replace(/\s+/g, ' ').trim();
+    // 解析器的原因可能把原文片段连换行一起带出来（Node 的 "Unexpected token '<', "<html>\n" is not valid JSON"），压成一行再拼进提示。
+    const corrupted = reason => fail('bad-output', 'NoteForge 产出的结果不是合法 JSON，无法解析（' + reason + '）。文件开头：' + head, { file: 'draft-events.json', reason, bytes: file.length, head });
+    let data;
+    try { data = JSON.parse(file); } catch (error) { throw corrupted(error.message.replace(/\s+/g, ' ').trim().slice(0, 300)); }
+    if (!data || typeof data !== 'object') throw corrupted('顶层不是 JSON 对象');
+    const notes = Array.isArray(data.events) ? data.events : [];
     if (!notes.length) throw fail('no-notes', 'NoteForge 没有产出音符');
     ok = true;
     return { ok: true, notes: notes.map(event => ({ time_ms: Number(event.onset_us) / 1000, end_ms: Number(event.end_us) / 1000, type: event.type, ...(Number.isFinite(event.x) ? { x: event.x } : {}) })), duration: Number(data.duration_us) / 1000, mode: data.mode };

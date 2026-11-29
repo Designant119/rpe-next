@@ -32,6 +32,9 @@ export const CLI_FAILURES = {
   'no-notes': () => t('audio-noteforge.saf60c61'),
   'cache-unsupported': () => t('audio-noteforge.s0a6c161'),
   'cache-busy': () => t('audio-noteforge.s98a6dd7'),
+  // 退出码 0 却没有产物 / 产物坏了：临时目录随即删除，诊断信息只剩 detail 里的（输出目录里实际有什么、文件开头是什么）。
+  'no-output': detail => t('audio-noteforge.s7ad6169') + (detail?.produced?.length ? t('audio-noteforge.sf2520b0', { p0: detail.produced.join(', ') }) : ''),
+  'bad-output': detail => t('audio-noteforge.sef00fa1', { p0: detail?.reason ?? '', p1: detail?.head ?? '' }),
 };
 // 主进程的失败结果（{ ok: false, message, code?, detail? }）换成给用户看的文字；没有 code 或不认识就用 message，再没有用 fallback。
 export function cliFailureMessage(result, fallback = '') {

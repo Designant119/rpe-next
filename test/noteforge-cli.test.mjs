@@ -240,7 +240,7 @@ test('NoteForge 两次并发清理：先结束的那次不能提前放行生成�
 
 test('桌面 NoteForge 本次新建的特征目录在没跑成时删掉：Python 非零退出、运行中被取消、closeAll、退出码 0 却没产物', async context => {
   const { cancel } = ipc();
-  for (const [index, [script, stop, message]] of [[half('exit 3\n'), null, /退出码 3/], [half('exec sleep 600\n'), 'cancel', /退出码/], [half('exec sleep 600\n'), 'closeAll', /已停止/], [half('exit 0\n'), null, /ENOENT/]].entries()) {
+  for (const [index, [script, stop, message]] of [[half('exit 3\n'), null, /退出码 3/], [half('exec sleep 600\n'), 'cancel', /退出码/], [half('exec sleep 600\n'), 'closeAll', /已停止/], [half('exit 0\n'), null, /没有生成 draft-events.json/]].entries()) {
     const payload = await fixture(context, 'fail', script), begun = deferred(), child = featureDir(begun), id = 'nf-fresh-' + index;
     const failure = runNoteforge({ ...payload, id, cacheRoot: payload.cacheRoot }, child.onProgress).catch(error => error);
     // 运行中被中断的两种：等半截文件真的写进特征目录再动手。
@@ -417,6 +417,24 @@ test('桌面 NoteForge 环境检测的失败带 code：Python 起不来带系统
   assert.deepEqual(await probe(''), { ok: false, message: 'Python 路径无效', code: 'python-invalid' });
   const fine = (await withScript(payload, 'exit 0\n', 'fine')).python;
   assert.deepEqual(await probe(fine), { ok: true, pythonPath: fine, root: payload.root }, '退出码 0：检测通过');
+});
+
+test('桌面 NoteForge 退出码 0 却没有产物、或产物不是合法 JSON：报可识别的失败并带诊断细节，不把 ENOENT、SyntaxError 的原文抛给界面；临时目录照常删掉', async context => {
+  const payload = await fixture(context, 'ok'), { call } = await cli(context), before = await nfDirs();
+  const run = async (script, tag) => call('rpen-noteforge-run', await withScript(payload, script, tag));
+  const noOutput = 'NoteForge 没有产出结果：Python 正常退出，但没有生成 draft-events.json';
+  // 修复前这里是 readFile 的 "ENOENT: no such file or directory, open '…/out/draft-events.json'"，IPC 还把它当成 code: 'ENOENT'。
+  assert.deepEqual(await run('exit 0\n', 'nothing'), { ok: false, message: noOutput, code: 'no-output', detail: { file: 'draft-events.json', produced: [] } });
+  // 写了别的文件：输出目录里实际有什么留在错误里——临时目录随后就删，这是唯一能留下的线索。
+  assert.deepEqual(await run('mkdir -p "$out" && touch "$out/events.npy" "$out/notes.json"\n', 'other'), { ok: false, message: noOutput + '（输出目录里只有 events.npy, notes.json）', code: 'no-output', detail: { file: 'draft-events.json', produced: ['events.npy', 'notes.json'] } });
+  // 产物不是合法 JSON（比如写进了一段 HTML）：带上解析错误和文件开头，而不是光秃秃的 SyntaxError；解析器带换行的原因压成一行。
+  const broken = await run('mkdir -p "$out" && printf "<html>oops\\n" > "$out/draft-events.json"\n', 'html');
+  assert.equal(broken.code, 'bad-output'); assert.ok(broken.message.startsWith('NoteForge 产出的结果不是合法 JSON，无法解析（') && broken.message.endsWith('）。文件开头：<html>oops'), broken.message);
+  assert.equal(broken.message.includes('\n'), false, '提示是单行'); assert.match(broken.detail.reason, /not valid JSON|Unexpected token/, '解析器给的原因留在 detail 里'); assert.equal(broken.detail.bytes, '<html>oops\n'.length); assert.equal(broken.detail.head, '<html>oops');
+  // 合法 JSON 但顶层不是对象：修复前是 "Cannot read properties of null (reading 'events')" 这样的 TypeError。
+  const nulls = await run('mkdir -p "$out" && printf "null" > "$out/draft-events.json"\n', 'null');
+  assert.equal(nulls.code, 'bad-output'); assert.match(nulls.message, /（顶层不是 JSON 对象）。文件开头：null$/);
+  assert.deepEqual(await nfDirs(), before, '临时目录照常删掉');
 });
 
 test('桌面 NoteForge 主进程的失败 code 和渲染层的文案表一致：主进程新增 code 没补文案、或文案表多出没用的 code，都在这里报出来', async () => {

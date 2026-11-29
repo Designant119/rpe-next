@@ -554,7 +554,7 @@ test('手动保存前草稿被编辑过也一样：save() 把编辑过的草稿�
 const largeFixture = async () => {
   const base = new EditorSession().chart, lines = base.judgeLineList.map((line, index) => ({ ...line, notes: [], numOfNotes: 0, _rpenLargeLine: `line-${index}` }));
   const document = {
-    id: 'large-test', revision: 1, dirty: false, undo: [], redo: [], nextId: 1, calls: [], edits: [], saved: null, failNextEdit: false,
+    id: 'large-test', revision: 1, dirty: false, undo: [], redo: [], nextId: 1, calls: [], edits: [], saved: null, saveAs: null, failNextEdit: false,
     header: { ...base, judgeLineList: lines }, rows: lines.map(() => []),
     summary() { return { id: this.id, chart: this.header, revision: this.revision, total: this.rows.flat().length, lines: this.rows.map(rows => rows.length), undo: this.undo, redo: this.redo, dirty: this.dirty }; },
     page({ lines: wanted, start, end }) {
@@ -582,7 +582,7 @@ const largeFixture = async () => {
     if (method === 'edit' && document.failNextEdit) { document.failNextEdit = false; throw Error('工作线程编辑失败'); }
     if (method === 'page') return structuredClone(document.page(value));
     if (method === 'edit') return structuredClone(document.edit(value));
-    if (method === 'save') { document.dirty = false; document.saved = structuredClone(document.rows); return structuredClone(document.summary()); }
+    if (method === 'save') { document.dirty = false; document.saved = structuredClone(document.rows); document.saveAs = value.saveAs; return structuredClone(document.summary()); }
     throw Error(`unexpected ${method}`);
   };
   const editor = new LargeChartEditor(session, structuredClone(document.summary()), call, { error: error => errors.push(error.message) });
@@ -697,13 +697,14 @@ const exportSandbox = async (context, session, onsets) => {
   context.after(() => { for (const [key, value] of Object.entries(exportOriginals)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
   const { showExportDialog } = await import('../src/ui/export-dialog.mjs');
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8'), lines = source.split('\n');
-  const helpers = source.slice(source.indexOf('async function keepDrafts() {'), source.indexOf('async function save() {'));
+  // 连 save 一起抽进来：超大谱下顶栏 #export 走 save(true)，普通谱才开导出对话框。
+  const helpers = source.slice(source.indexOf('async function keepDrafts() {'), source.indexOf('\nfunction validateCommit'));
   const exportLine = lines.find(line => line.startsWith("listen('#export'")), conflictLine = lines.find(line => line.includes("t('app.s15e8f96'), () => showExportDialog("));
-  assert.ok(helpers.includes('function chartForExport(') && exportLine && conflictLine, '应能从 app.mjs 定位导出入口和草稿 helper');
+  assert.ok(helpers.includes('function chartForExport(') && helpers.includes('async function save(') && exportLine && conflictLine, '应能从 app.mjs 定位导出入口、保存和草稿 helper');
   const notices = []; let exportButton;
-  const sandbox = { session, audioOnsets: onsets, t, notify: (...args) => notices.push(args), status: () => {}, showExportDialog, noiseEditor: { flush() {} }, assets: new Map(), chartName: 'chart.json', libraryProject: null,
+  const sandbox = { session, audioOnsets: onsets, t, notify: (...args) => notices.push(args), status: () => {}, renderSession: () => {}, checkpointEditTime: () => {}, showExportDialog, noiseEditor: { flush() {} }, assets: new Map(), chartName: 'chart.json', libraryProject: null,
     fileOptions: () => ({ editTime: () => 0 }), noteExternalBackup: () => {}, storagePanel: { refresh: async () => {} }, listen: (_selector, callback) => { exportButton = callback; } };
-  const { conflictExport, chartForExport } = runInNewContext('(() => {' + helpers + exportLine + '\nreturn { conflictExport: ' + conflictLine.slice(conflictLine.indexOf('() => showExportDialog('), conflictLine.lastIndexOf(')],') + 1) + ', chartForExport };\n})()', sandbox);
+  const { conflictExport, chartForExport, save } = runInNewContext('(() => {' + helpers + exportLine + '\nreturn { conflictExport: ' + conflictLine.slice(conflictLine.indexOf('() => showExportDialog('), conflictLine.lastIndexOf(')],') + 1) + ', chartForExport, save };\n})()', sandbox);
   const exportAs = async (open, format) => {
     open(); descendants(exportNodes.get('#modal-content')).find(node => node.tag === 'select').value = format;
     await exportNodes.get('#modal-apply').onclick();
@@ -711,7 +712,7 @@ const exportSandbox = async (context, session, onsets) => {
     const { name, bytes } = saved.at(-1), text = new TextDecoder().decode(name.endsWith('.pez') ? (await readZip(bytes)).get('chart.json') : bytes);
     return { name, text, chart: JSON.parse(text) };
   };
-  return { exportAs, exportButton, conflictExport, chartForExport, showExportDialog, notices, saved };
+  return { exportAs, exportButton, conflictExport, chartForExport, save, showExportDialog, notices, saved };
 };
 
 test('导出与手动保存同一套草稿语义：落草稿后不点保留直接导出，四种格式写出的都是转正后的正式音符，不含 isFake/alpha/color 草稿字段；冲突对话框的导出入口也一样', async context => {
@@ -803,6 +804,35 @@ test('超大谱：空闲时按 Ctrl+S，转正在工作线程失败同样中止�
   assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true]], '写进工程的不是 isFake 草稿');
   assert.equal(onsets.draft, null); assert.ok(draftNotes(session).every(formal));
   assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
+});
+
+test('超大谱顶栏导出（工程另存为）和手动保存同一套草稿处理：先转正 NoteForge 草稿再 save(true)，写进工程的是正式音符、用户自己的假音符照留；正忙时等往返再从头保存不丢 saveAs；转正失败就中止，不写盘、不报成功', async context => {
+  // 修复前 #export 直接调 largeDocument.save(true)，不经过 keepDrafts：橙色 isFake 草稿原样写进工程，重开后变成没有记录的普通假音符。
+  const { session, editor, document, errors, onsets } = await largeFixture(), { exportButton, notices } = await exportSandbox(context, session, onsets);
+  session.insertNotes([Object.assign(session.createNote(1, 6, 50), { isFake: 1 })]); session.selection.clear(); await editor.flush();
+  onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true }); await editor.flush();
+  assert.deepEqual(draftNotes(session).map(note => [note.positionX, isFake(note)]), [[50, true], [300, true], [400, true]], '导出前页面上有用户自己的假音符和橙色草稿');
+  document.calls.length = 0; document.edits.length = 0; notices.length = 0;
+  // 顶栏 #export 的回调（从 app.mjs 抽出）：超大谱分支走 save(true)，先转正 edit 再 save。
+  await exportButton();
+  largeKeptFirst(document);
+  assert.equal(document.saveAs, true, '另存为：save 收到 saveAs=true');
+  assert.deepEqual(savedNotes(document).map(note => [note.positionX, formal(note), isFake(note)]), [[50, false, true], [300, true, false], [400, true, false]], '草稿以正式音符写进工程，用户自己的假音符照留');
+  assert.equal(onsets.draft, null); assert.deepEqual(draftNotes(session).map(note => [note.positionX, formal(note)]), [[50, false], [300, true], [400, true]], '本地草稿也已转正');
+  assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]); assert.deepEqual(errors, []);
+  // 正忙时（落谱往返未结束）按导出：等往返结束再从头保存，saveAs 不丢。
+  const busy = await largeFixture(), { save, notices: busyNotices } = await saveSandbox(busy.session, busy.onsets);
+  busy.onsets.applyPeaks([{ seconds: 4 }, { seconds: 5 }], { lineIndex: 0, xs: [300, 400], draft: true });
+  assert.equal(busy.editor.busy, true, '落谱往返未结束');
+  await save(true);
+  assert.equal(busy.document.saveAs, true, '重试时仍是另存为'); largeKeptFirst(busy.document);
+  assert.deepEqual(savedNotes(busy.document).map(note => [note.positionX, formal(note)]), [[300, true], [400, true]]);
+  assert.deepEqual(busyNotices, [[t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success'], ['超大谱工程已保存', 'success']]);
+  // 转正在工作线程失败：导出中止，不写盘、不报成功，草稿记录和橙色音符都还在。
+  const failing = await largeDraft(); failing.document.failNextEdit = true;
+  await assert.rejects(failing.save(true), failing.failure, '转正失败，导出中止');
+  assert.equal(failing.document.saved, null, '没写盘'); assert.equal(failing.document.calls.includes('save'), false, '没发起 save'); assert.equal(failing.document.saveAs, null);
+  assert.deepEqual(failing.notices, [], '没报成功'); assert.equal(failing.onsets.draft, failing.record); assert.ok(orangeDraft(failing.session));
 });
 
 // 跨线夹具：草稿落在第 1 条线。两条线上都有用户自己的同色假音符——源线的 50 和目标线的 60 落谱前就在，目标线的 70 是落谱之后才放的——

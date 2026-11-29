@@ -1525,9 +1525,10 @@ async function keepDrafts() {
   return keptDrafts;
 }
 // 导出对话框真正写出前调用：草稿此时才转正，取消导出不动谱面；没有草稿就还是打开对话框时的那份谱面。
-// 超大谱工程的“工程另存为”走 largeDocument.save，不经过这里。
+// 超大谱工程的“工程另存为”走 save(true) → largeDocument.save，不经过这里。
 async function chartForExport(chart) { return await keepDrafts() ? session.chart : chart; }
-async function save() {
+// saveAs 只对超大谱有意义：顶栏“导出”是工程另存为，也走这里，和手动保存同一套草稿处理（先转正 NoteForge 草稿，再 largeDocument.save(true)）。
+async function save(saveAs = false) {
   noiseEditor.flush();
   checkpointEditTime();
   const savingSession = session;
@@ -1535,13 +1536,13 @@ async function save() {
   // 在途的是草稿转正/删除（audioOnsets.draftTask）时等它本身：它失败就直接中止，不写盘也不报成功——草稿还橙色留在谱面上，这时保存会把 isFake 写进工程。
   if (audioOnsets.draftTask || session.largeDocument?.busy) {
     await (audioOnsets.draftTask ?? savingSession.largeDocument.pending.catch(() => {}));
-    if (savingSession === session) return save();
+    if (savingSession === session) return save(saveAs);
     return;
   }
   // 文案承诺手动保存等效于保留 NoteForge 采音：先把草稿转成正式音符再保存；放在 capture 之前，保存快照与 markSaved 拿到的都是转正后的谱面。
   // 超大谱要等这次转正在工作线程落定（keepDrafts 内部 await），失败就抛出：保存中止，不写盘。
   await keepDrafts();
-  if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
+  if (session.largeDocument) return session.largeDocument.save(saveAs).then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');
@@ -1622,7 +1623,7 @@ element('#file-input').addEventListener('change', async event => {
   finally { event.target.value = ''; }
 });
 listen('#save', () => save());
-listen('#export', () => { noiseEditor.flush(); if (session.largeDocument) return session.largeDocument.save(true); showExportDialog(session.chart, assets, chartName, (name, format) => { status(t('app.s94b8e7e', { p0: name })); if (format === 'pez') { noteExternalBackup(); storagePanel.refresh().catch(() => {}); } }, libraryProject?.identifier ?? libraryProject?.info?.Path, { ...fileOptions(), prepareChart: chartForExport }); });
+listen('#export', () => { noiseEditor.flush(); if (session.largeDocument) return save(true); showExportDialog(session.chart, assets, chartName, (name, format) => { status(t('app.s94b8e7e', { p0: name })); if (format === 'pez') { noteExternalBackup(); storagePanel.refresh().catch(() => {}); } }, libraryProject?.identifier ?? libraryProject?.info?.Path, { ...fileOptions(), prepareChart: chartForExport }); });
 listen('#render-video', async () => {
   if (atHome || !hasDocument || mods?.runtime.locks.size || renderStudio?.opening) return;
   try {

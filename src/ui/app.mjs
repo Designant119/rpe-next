@@ -564,7 +564,7 @@ const reportError = error => {
   const message = storageFailure(error); status(message); notify(message, 'error', 7000);
   const host = showDialog(error.name === 'ProjectConflictError' ? t('app.s61fa498') : t('app.s223fb3c'), message);
   if (error.name === 'ProjectConflictError' && libraryProject?.id === error.projectId && hasDocument) {
-    for (const [label, run] of [[t('app.s15e8f96'), () => showExportDialog(session.chart, assets, chartName, (_name, format) => { if (format === 'pez') noteExternalBackup(); }, libraryProject?.identifier, fileOptions())],
+    for (const [label, run] of [[t('app.s15e8f96'), () => showExportDialog(session.chart, assets, chartName, (_name, format) => { if (format === 'pez') noteExternalBackup(); }, libraryProject?.identifier, { ...fileOptions(), prepareChart: chartForExport })],
       [t('app.s53213ef'), async () => { libraryProject = null; session.history.savedDocument = null; await save(); }]]) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
       button.onclick = async () => { element('#modal').close(); try { await run(); } catch (failure) { reportError(failure); } }; host.append(button);
@@ -1515,13 +1515,21 @@ async function togglePlayback() {
   invalidate();
 }
 
+// 手动保存与导出共用的一套草稿语义：有 NoteForge 草稿就等效于点了“保留”，转成正式音符并提示，返回转正的数量。
+function keepDrafts() {
+  const keptDrafts = audioOnsets.draft ? audioOnsets.keepDraft() : 0;
+  if (keptDrafts) notify(t('audio-noteforge.s7e3d9b1', { p0: keptDrafts }), 'success');
+  return keptDrafts;
+}
+// 导出对话框真正写出前调用：草稿此时才转正，取消导出不动谱面；没有草稿就还是打开对话框时的那份谱面。
+// 超大谱工程的“工程另存为”走 largeDocument.save，不经过这里。
+function chartForExport(chart) { return keepDrafts() ? session.chart : chart; }
 function save() {
   noiseEditor.flush();
   checkpointEditTime();
   if (session.largeDocument) return session.largeDocument.save().then(summary => { renderSession(); if (summary && !summary.dirty) { status('超大谱工程已保存'); notify('超大谱工程已保存', 'success'); } });
   // 文案承诺手动保存等效于保留 NoteForge 采音：先把草稿转成正式音符再保存；放在 capture 之前，保存快照与 markSaved 拿到的都是转正后的谱面。
-  const keptDrafts = audioOnsets.draft ? audioOnsets.keepDraft() : 0;
-  if (keptDrafts) notify(t('audio-noteforge.s7e3d9b1', { p0: keptDrafts }), 'success');
+  keepDrafts();
   agentPanel?.flush().catch(reportError);
   if (!persistenceRequested) { persistenceRequested = true; requestPersistence().then(() => storagePanel.refresh()).catch(() => {}); }
   editorSkinSignal('save-started');
@@ -1603,7 +1611,7 @@ element('#file-input').addEventListener('change', async event => {
   finally { event.target.value = ''; }
 });
 listen('#save', () => save());
-listen('#export', () => { noiseEditor.flush(); if (session.largeDocument) return session.largeDocument.save(true); showExportDialog(session.chart, assets, chartName, (name, format) => { status(t('app.s94b8e7e', { p0: name })); if (format === 'pez') { noteExternalBackup(); storagePanel.refresh().catch(() => {}); } }, libraryProject?.identifier ?? libraryProject?.info?.Path, fileOptions()); });
+listen('#export', () => { noiseEditor.flush(); if (session.largeDocument) return session.largeDocument.save(true); showExportDialog(session.chart, assets, chartName, (name, format) => { status(t('app.s94b8e7e', { p0: name })); if (format === 'pez') { noteExternalBackup(); storagePanel.refresh().catch(() => {}); } }, libraryProject?.identifier ?? libraryProject?.info?.Path, { ...fileOptions(), prepareChart: chartForExport }); });
 listen('#render-video', async () => {
   if (atHome || !hasDocument || mods?.runtime.locks.size || renderStudio?.opening) return;
   try {

@@ -21,6 +21,7 @@ import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.
 import { reorderLine } from '../src/application/line-commands.mjs';
 import { agentTapNotes } from '../src/core/agent-chart.mjs';
 import { serializeChart } from '../src/core/chart.mjs';
+import { readZip } from '../src/platform/archive.mjs';
 
 const audio = (samples, sampleRate = 12000) => { const channels = Array.isArray(samples) ? samples : [samples]; return { sampleRate, numberOfChannels: channels.length, length: channels[0].length, duration: channels[0].length / sampleRate, getChannelData: index => channels[index] }; };
 
@@ -391,11 +392,11 @@ test('草稿标记挂在不落盘的地方：序列化和 structuredClone 都不
   assert.equal(Object.getOwnPropertySymbols(structuredClone(note)).length, 0, '克隆不带标记');
 });
 
-// app.mjs 依赖 DOM，这里把 save() 的源码抽出来放进沙箱，配上真实的 EditorSession / AudioOnsets / ManualSaveQueue 驱动。
+// app.mjs 依赖 DOM，这里把 save() 和它用到的 keepDrafts() 的源码抽出来放进沙箱，配上真实的 EditorSession / AudioOnsets / ManualSaveQueue 驱动。
 const saveSandbox = async (session, onsets) => {
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('function save() {'), end = source.indexOf('\nfunction validateCommit', start);
-  assert.ok(start > 0 && end > start, '应能从 app.mjs 定位 save()');
+  const start = source.indexOf('function keepDrafts() {'), end = source.indexOf('\nfunction validateCommit', start);
+  assert.ok(start > 0 && end > start, '应能从 app.mjs 定位 save() 和草稿 helper');
   const writes = [], notices = [], keepLabel = t('audio-noteforge.s4b7d1a9'), keeps = () => session.history.undoStack.filter(command => command.label === keepLabel).length;
   const sandbox = {
     session, audioOnsets: onsets, t, structuredClone, crypto: globalThis.crypto,
@@ -408,7 +409,7 @@ const saveSandbox = async (session, onsets) => {
     multiLineState: () => ({}), spatialLineState: () => ({}), multiLineStateStore: { rekey() {} }, spatialLineStateStore: { rekey() {} },
     libraryProject: null, noteLibrarySave: () => {}, assetDirty: false,
   };
-  return { save: runInNewContext('(' + source.slice(start, end).trim() + ')', sandbox), writes, notices, keeps };
+  return { save: runInNewContext('(() => {' + source.slice(start, end) + '\nreturn save; })()', sandbox), writes, notices, keeps };
 };
 
 test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正式再写入，只提交一次，不丢音符，保存后谱面不为脏', async () => {
@@ -438,6 +439,75 @@ test('手动保存前草稿被编辑过也一样：save() 把编辑过的草稿�
   assert.deepEqual(saved.notes.map(note => [note.positionX, note.type, beatValue(note.startTime)]), draftNotes(session).map(note => [note.positionX, note.type, beatValue(note.startTime)]));
   assert.deepEqual(notices[0], [t('audio-noteforge.s7e3d9b1', { p0: 3 }), 'success']); assert.equal(keeps(), 1);
   assert.equal(onsets.draft, null); assert.equal(session.history.dirty, false);
+});
+
+// 假 DOM：只够驱动真实的导出对话框。dialog.mjs 加载时就缓存 #modal 等节点，所以要先装好 document 再动态 import。
+class FakeElement {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; this.hidden = false; this.disabled = false; this.checked = false; this.value = ''; this.open = false; }
+  append(...nodes) { for (const node of nodes) if (typeof node === 'object') { this.children.push(node); node.parent = this; } }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  setAttribute(name, value) { this[name] = String(value); }
+  closest(selector) { for (let node = this; node; node = node.parent) if (node.tag === selector) return node; return null; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+}
+const descendants = root => [root, ...root.children.flatMap(descendants)];
+// 导出入口（顶栏 #export、工程冲突对话框的“导出 PEZ”）和它们用到的草稿 helper 从 app.mjs 源码抽进沙箱，配上真实的 EditorSession / AudioOnsets
+// 和真实的 showExportDialog；产物经 rpenChartExport 截获后解包。exportAs 打开对话框、选格式、点“导出”，返回写出的谱面文本和解析结果。
+const exportSandbox = async (context, session, onsets) => {
+  const nodes = new Map(), previous = { document: globalThis.document, Option: globalThis.Option, rpenChartExport: globalThis.rpenChartExport };
+  globalThis.document = { createElement: tag => new FakeElement(tag), querySelector: selector => { if (!nodes.has(selector)) nodes.set(selector, new FakeElement(selector)); return nodes.get(selector); } };
+  globalThis.Option = class extends FakeElement { constructor(text, value) { super('option'); this.textContent = text; this.value = value; } };
+  const saved = []; globalThis.rpenChartExport = { version: 1, save: async (name, bytes) => { saved.push({ name, bytes: new Uint8Array(bytes) }); return { ok: true, result: name }; } };
+  context.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+  const { showExportDialog } = await import('../src/ui/export-dialog.mjs');
+  const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8'), lines = source.split('\n');
+  const helpers = source.slice(source.indexOf('function keepDrafts() {'), source.indexOf('function save() {'));
+  const exportLine = lines.find(line => line.startsWith("listen('#export'")), conflictLine = lines.find(line => line.includes("t('app.s15e8f96'), () => showExportDialog("));
+  assert.ok(helpers.includes('function chartForExport(') && exportLine && conflictLine, '应能从 app.mjs 定位导出入口和草稿 helper');
+  const notices = []; let exportButton;
+  const sandbox = { session, audioOnsets: onsets, t, notify: (...args) => notices.push(args), status: () => {}, showExportDialog, noiseEditor: { flush() {} }, assets: new Map(), chartName: 'chart.json', libraryProject: null,
+    fileOptions: () => ({ editTime: () => 0 }), noteExternalBackup: () => {}, storagePanel: { refresh: async () => {} }, listen: (_selector, callback) => { exportButton = callback; } };
+  const { conflictExport, chartForExport } = runInNewContext('(() => {' + helpers + exportLine + '\nreturn { conflictExport: ' + conflictLine.slice(conflictLine.indexOf('() => showExportDialog('), conflictLine.lastIndexOf(')],') + 1) + ', chartForExport };\n})()', sandbox);
+  const exportAs = async (open, format) => {
+    open(); descendants(nodes.get('#modal-content')).find(node => node.tag === 'select').value = format;
+    await nodes.get('#modal-apply').onclick();
+    assert.equal(nodes.get('#modal-error').textContent, '', '导出对话框不应报错');
+    const { name, bytes } = saved.at(-1), text = new TextDecoder().decode(name.endsWith('.pez') ? (await readZip(bytes)).get('chart.json') : bytes);
+    return { name, text, chart: JSON.parse(text) };
+  };
+  return { exportAs, exportButton, conflictExport, chartForExport, showExportDialog, notices };
+};
+
+test('导出与手动保存同一套草稿语义：落草稿后不点保留直接导出，四种格式写出的都是转正后的正式音符，不含 isFake/alpha/color 草稿字段；冲突对话框的导出入口也一样', async context => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session }), keepLabel = t('audio-noteforge.s4b7d1a9');
+  const keeps = () => session.history.undoStack.filter(command => command.label === keepLabel).length;
+  const draftFree = text => /"isFake":1|"alpha":128|"color":\[255,170,70\]/.test(text) === false;
+  const formalRow = note => [note.positionX, note.isFake, note.alpha, note.color];
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });
+  const { exportAs, exportButton, conflictExport, chartForExport, showExportDialog, notices } = await exportSandbox(context, session, onsets);
+  // 只打开对话框、没点“导出”：谱面和草稿原样。
+  exportButton();
+  assert.equal(onsets.draft?.notes.length, 3); assert.equal(draftNotes(session).every(isFake), true); assert.deepEqual(notices, []); assert.equal(keeps(), 0);
+  for (const format of ['next:json', 'next:pez', 'rpe:json', 'rpe:pez']) {
+    const { text, chart } = await exportAs(exportButton, format), notes = chart.judgeLineList[0].notes;
+    // 修复前四种格式都原样写出 isFake: 1、alpha: 128、color: [255,170,70] 的橙色草稿。
+    assert.equal(draftFree(text), true, format + '：产物不含草稿字段'); assert.equal(notes.length, 3, format + '：草稿音符不能丢');
+    assert.deepEqual(notes.map(formalRow), [[100, 0, 255, undefined], [200, 0, 255, undefined], [300, 0, 255, undefined]], format + '：草稿以正式音符写出');
+  }
+  assert.equal(keeps(), 1, '转正只提交一次'); assert.deepEqual(notices, [[t('audio-noteforge.s7e3d9b1', { p0: 3 }), 'success']]);
+  assert.equal(onsets.draft, null); assert.equal(draftNotes(session).every(formal), true);
+  // 工程冲突对话框的“导出 PEZ”入口：新落的草稿被编辑过也照样转正后写出。
+  onsets.applyPeaks([{ seconds: 2 }, { seconds: 2.5 }], { lineIndex: 0, xs: [400, 500], draft: true });
+  session.selection = new Set([3, 4]); applyBatchAction(session, 'MirrorY', 11); session.selection.clear();
+  const { text, chart } = await exportAs(conflictExport, 'next:pez');
+  assert.equal(draftFree(text), true); assert.deepEqual(chart.judgeLineList[0].notes.slice(3).map(formalRow), [[-400, 0, 255, undefined], [-500, 0, 255, undefined]]);
+  assert.equal(keeps(), 2); assert.deepEqual(notices[1], [t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success']);
+  // 没有草稿的谱面：不提交、不提示，交给导出的还是打开对话框时的那份谱面；对话框不传 prepareChart 时照常导出。
+  assert.equal(chartForExport(session.chart), session.chart);
+  const plain = await exportAs(conflictExport, 'rpe:json');
+  assert.equal(keeps(), 2); assert.equal(notices.length, 2); assert.equal(plain.chart.judgeLineList[0].notes.length, 5);
+  assert.equal((await exportAs(() => showExportDialog(session.chart, new Map(), 'chart.json', () => {}), 'next:json')).chart.judgeLineList[0].notes.length, 5);
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

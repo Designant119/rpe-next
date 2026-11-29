@@ -16,7 +16,11 @@ import { AudioSources } from '../src/application/audio-sources.mjs';
 import { AgentCommands } from '../src/core/agent-commands.mjs';
 import { createAgentEditorCommands } from '../src/application/agent-editor.mjs';
 import { EditorSession } from '../src/application/session.mjs';
-import { beatValue } from '../src/core/beat.mjs';
+import { beatValue, fromNumber } from '../src/core/beat.mjs';
+import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
+import { reorderLine } from '../src/application/line-commands.mjs';
+import { agentTapNotes } from '../src/core/agent-chart.mjs';
+import { serializeChart } from '../src/core/chart.mjs';
 
 const audio = (samples, sampleRate = 12000) => { const channels = Array.isArray(samples) ? samples : [samples]; return { sampleRate, numberOfChannels: channels.length, length: channels[0].length, duration: channels[0].length / sampleRate, getChannelData: index => channels[index] }; };
 
@@ -203,6 +207,19 @@ test('草稿绑定生成它的谱面会话，切谱后不会改到新谱，保�
 
 const draftNotes = session => session.chart.judgeLineList[0].notes;
 const isFake = note => Number(note.isFake) === 1;
+// 用户自己的假音符，颜色碰巧和 NoteForge 草稿一样。
+const ownFake = (session, beat, positionX) => Object.assign(session.createNote(1, beat, positionX), { isFake: 1, alpha: 128, color: [255, 170, 70] });
+// 走真实编辑路径改草稿音符：批量镜像、方向键位移、属性面板改键型（transformSelection）、拖动（movedNote 的展开写法）。
+// 每一步都是 { ...note } 生成新对象，startTime / positionX / type 都会变。
+const editDraft = session => {
+  session.selection = new Set([0, 1]); applyBatchAction(session, 'MirrorY', 11);
+  session.selection = new Set([0, 1]); nudgeSelection(session, 'ArrowDown', 4, 11);
+  session.transformSelection('type', note => ({ ...note, type: 3 }));
+  session.selection = new Set([2]);
+  session.transformSelection('drag', note => ({ ...note, positionX: note.positionX - 40, startTime: fromNumber(beatValue(note.startTime) + .25), endTime: fromNumber(beatValue(note.endTime) + .25) }));
+  session.selection.clear();
+};
+const formal = note => Number(note.isFake) === 0 && note.alpha === 255 && note.color === undefined;
 
 test('NoteForge 草稿保留后撤销：假音符回到谱面时重新认出草稿，保留入口恢复并能再次保留，保存快照不写假音符', () => {
   const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session }); let changes = 0;
@@ -263,13 +280,122 @@ test('草稿随会话历史变化同步：撤销生成本身入口消失、重�
   assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '换谱后不再按旧记录过滤');
 });
 
+test('草稿音符被编辑（镜像、位移、改键型、拖动）后仍跟着草稿：保留时全部转成正式音符，编辑结果原样留下，保存快照不剩假音符', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });
+  editDraft(session);
+  const edited = draftNotes(session).map(note => [note.positionX, note.type, beatValue(note.startTime)]);
+  assert.equal(edited.length, 3); assert.equal(draftNotes(session).every(isFake), true);
+  // 修复前编辑过的音符值对不上快照：保留/放弃只处理到 1 个，快照里还剩 2 个 isFake。
+  assert.ok(onsets.draft, '草稿入口不应消失');
+  const clean = onsets.chartWithoutDraft(session.chart);
+  assert.equal(clean.judgeLineList[0].notes.length, 0, '编辑过的草稿音符也要从保存快照里滤掉'); assert.equal(clean.judgeLineList[0].numOfNotes, 0);
+  assert.equal(draftNotes(session).length, 3, '滤快照不改谱面');
+  assert.equal(onsets.keepDraft(), 3);
+  assert.deepEqual(draftNotes(session).map(note => [note.positionX, note.type, beatValue(note.startTime)]), edited, '保留的是编辑后的样子');
+  assert.equal(draftNotes(session).length, 3); assert.equal(draftNotes(session).every(formal), true, '全部转成正式音符');
+  assert.equal(session.chart.judgeLineList[0].numOfNotes, 3); assert.equal(onsets.draft, null);
+});
+
+test('草稿音符被编辑后点放弃：全部删除，一条橙色假音符都不留', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  session.insertNotes([session.createNote(1, 6, 0)]); session.selection.clear();
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });
+  editDraft(session);
+  assert.equal(onsets.discardDraft(), 3);
+  assert.deepEqual(draftNotes(session).map(note => beatValue(note.startTime)), [6], '只删草稿，正式音符不动');
+  assert.equal(session.chart.judgeLineList[0].numOfNotes, 1); assert.equal(onsets.draft, null);
+  assert.equal(onsets.chartWithoutDraft(session.chart), session.chart);
+});
+
+test('编辑过的草稿撤销/重做后仍认出同一份草稿：撤销回到落谱时的对象、重做回到编辑结果，保留入口都在且能再次保留', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, xs: [100, 200], draft: true });
+  const record = onsets.draft;
+  session.selection = new Set([0, 1]); applyBatchAction(session, 'MirrorY', 11); session.selection.clear();
+  assert.equal(onsets.draft, record, '编辑不换草稿');
+  session.travel('undo');
+  assert.equal(onsets.draft, record, '撤销后还是这份草稿'); assert.deepEqual(draftNotes(session).map(note => note.positionX), [100, 200]); assert.equal(draftNotes(session).every(isFake), true);
+  session.travel('redo');
+  assert.equal(onsets.draft, record); assert.deepEqual(draftNotes(session).map(note => note.positionX), [-100, -200]); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).every(formal), true);
+  session.travel('undo');
+  assert.equal(onsets.draft, record, '撤销保留后草稿回来'); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0);
+  assert.equal(onsets.keepDraft(), 2); assert.equal(draftNotes(session).every(formal), true); assert.equal(onsets.draft, null);
+});
+
+test('标记丢失也不漏：谱面被整体克隆后凭延续识别，复制粘贴出的草稿副本也算草稿；已结束的草稿不会认领之后加进来的同色假音符', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, xs: [100, 200], draft: true });
+  session.selection = new Set([0]); applyBatchAction(session, 'MirrorY', 11); session.selection.clear();
+  // Agent 改谱等路径会整谱 structuredClone：标记全丢，而且第一个音符的值已经对不上快照。
+  session.commit('clone', structuredClone(session.chart));
+  assert.equal(draftNotes(session).every(note => Object.getOwnPropertySymbols(note).length === 0), true, '克隆后音符上没有标记');
+  assert.equal(onsets.draft?.notes.length, 2, '当前草稿跨谱面变化延续，入口不消失');
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0, '编辑过且没标记的也要滤掉');
+  // 复制粘贴出来的副本：没有标记、值也对不上快照，但仍是橙色假音符。
+  session.selection = new Set([1]); session.copy(); session.paste(4); session.selection.clear();
+  assert.equal(draftNotes(session).length, 3); assert.equal(draftNotes(session).every(isFake), true);
+  assert.equal(onsets.chartWithoutDraft(session.chart).judgeLineList[0].notes.length, 0);
+  assert.equal(onsets.discardDraft(), 3); assert.equal(draftNotes(session).length, 0); assert.equal(onsets.draft, null);
+  // 这份草稿已经结束：之后往这条线放的同色假音符是用户自己的，不滤、不认。
+  session.insertNotes([ownFake(session, 0, 50)]); session.selection.clear();
+  assert.equal(onsets.draft, null, '已结束的草稿不因新加的假音符复活');
+  assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '已结束的草稿记录不认领新加的假音符');
+});
+
+test('落谱前就在线上的同色假音符是用户自己的：不转正、不删除、不从快照滤掉；多份草稿记录各认各的线，调线顺序后草稿跟着线走', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  session.insertNotes([ownFake(session, 0, 50)]); session.selection.clear();
+  onsets.applyPeaks([{ seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200], draft: true });
+  let clean = onsets.chartWithoutDraft(session.chart);
+  assert.deepEqual(clean.judgeLineList[0].notes.map(note => note.positionX), [50], '快照只滤草稿'); assert.equal(clean.judgeLineList[0].numOfNotes, 1);
+  assert.equal(onsets.discardDraft(), 2); assert.deepEqual(draftNotes(session).map(note => note.positionX), [50], '放弃不删用户自己的假音符');
+  assert.equal(isFake(draftNotes(session)[0]), true);
+  onsets.applyPeaks([{ seconds: .5 }], { lineIndex: 0, xs: [100], draft: true });
+  assert.equal(onsets.keepDraft(), 1); assert.deepEqual(draftNotes(session).map(note => [note.positionX, isFake(note)]), [[50, true], [100, false]], '保留不转正用户自己的假音符');
+  // 第二条线上放新草稿并编辑；第一条线的记录都已结束，线上的同色假音符不该被它认走。
+  session.addLine(); session.insertNotes([ownFake(session, 0, 60)]); session.selection.clear();
+  assert.equal(onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 1, xs: [100, 200], draft: true }).added, 2);
+  assert.equal(onsets.draft.lineIndex, 1);
+  session.selection = new Set([1, 2]); applyBatchAction(session, 'MirrorY', 11); session.selection.clear();
+  clean = onsets.chartWithoutDraft(session.chart);
+  assert.deepEqual(clean.judgeLineList[0].notes.map(note => note.positionX), [50, 100], '第一条线不受影响');
+  assert.deepEqual(clean.judgeLineList[1].notes.map(note => note.positionX), [60], '第二条线只滤掉草稿');
+  // 把第二条线挪到最前面：登记的下标失效，草稿跟着自己的音符走。
+  session.commit('reorder', reorderLine(session.chart, 1, 0));
+  assert.equal(onsets.draft?.lineIndex, 1, '记录本身不变');
+  clean = onsets.chartWithoutDraft(session.chart);
+  assert.deepEqual(clean.judgeLineList[0].notes.map(note => note.positionX), [60], '挪到第一条的草稿照样滤掉');
+  assert.deepEqual(clean.judgeLineList[1].notes.map(note => note.positionX), [50, 100], '原来第一条线上的假音符不被认走');
+  assert.equal(onsets.keepDraft(), 2);
+  assert.deepEqual(session.chart.judgeLineList[0].notes.map(note => [note.positionX, isFake(note)]), [[60, true], [-100, false], [-200, false]]);
+  assert.deepEqual(session.chart.judgeLineList[1].notes.map(note => note.positionX), [50, 100]); assert.equal(onsets.draft, null);
+});
+
+test('草稿标记挂在不落盘的地方：序列化和 structuredClone 都不带走它，也不多出任何字符串字段；共享落谱 helper 的非草稿路径不给音符挂东西', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }], { lineIndex: 0, xs: [100], draft: true });
+  const note = draftNotes(session)[0];
+  assert.equal(Object.getOwnPropertySymbols(note).length, 1, '草稿音符只带一个 Symbol 标记');
+  const plain = placeNoteforgeNotes(session.chart, 0, [{ beat: 3, x: 0 }]).added[0], taps = agentTapNotes(session.chart, 0, [5], 0).added[0];
+  for (const added of [plain, taps]) {
+    assert.equal(Object.getOwnPropertySymbols(added).length, 0); assert.equal(Object.keys(added).includes('color'), false);
+    assert.equal(Number(added.isFake), 0); assert.equal(added.alpha, 255); assert.equal(added.type, 1);
+  }
+  assert.deepEqual(Object.keys(note).filter(key => key !== 'color'), Object.keys(plain), '草稿音符除 color 外与非草稿音符字段一致');
+  const text = serializeChart(session.chart), saved = JSON.parse(text).judgeLineList[0].notes[0];
+  assert.equal(text.includes('noteforge-draft'), false); assert.equal(Object.getOwnPropertySymbols(saved).length, 0);
+  assert.deepEqual(Object.keys(saved), Object.keys(note), '写出的音符只有原有字段');
+  assert.equal(Object.getOwnPropertySymbols(structuredClone(note)).length, 0, '克隆不带标记');
+});
+
 // app.mjs 依赖 DOM，这里把 save() 的源码抽出来放进沙箱，配上真实的 EditorSession / AudioOnsets / ManualSaveQueue 驱动。
-test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正式再写入，只提交一次，不丢音符，保存后谱面不为脏', async () => {
+const saveSandbox = async (session, onsets) => {
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8');
   const start = source.indexOf('function save() {'), end = source.indexOf('\nfunction validateCommit', start);
   assert.ok(start > 0 && end > start, '应能从 app.mjs 定位 save()');
-  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
-  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
   const writes = [], notices = [], keepLabel = t('audio-noteforge.s4b7d1a9'), keeps = () => session.history.undoStack.filter(command => command.label === keepLabel).length;
   const sandbox = {
     session, audioOnsets: onsets, t, structuredClone, crypto: globalThis.crypto,
@@ -282,7 +408,13 @@ test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正�
     multiLineState: () => ({}), spatialLineState: () => ({}), multiLineStateStore: { rekey() {} }, spatialLineStateStore: { rekey() {} },
     libraryProject: null, noteLibrarySave: () => {}, assetDirty: false,
   };
-  const save = runInNewContext('(' + source.slice(start, end).trim() + ')', sandbox);
+  return { save: runInNewContext('(' + source.slice(start, end).trim() + ')', sandbox), writes, notices, keeps };
+};
+
+test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正式再写入，只提交一次，不丢音符，保存后谱面不为脏', async () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }], { lineIndex: 0, draft: true });
+  const { save, writes, notices, keeps } = await saveSandbox(session, onsets);
   assert.equal(keeps(), 0);
   await save();
   assert.equal(writes.length, 1, '保存应完成一次写入');
@@ -292,6 +424,20 @@ test('手动保存等效于保留 NoteForge 采音：save() 先把草稿转正�
   assert.deepEqual(notices[0], [t('audio-noteforge.s7e3d9b1', { p0: 2 }), 'success']);
   await save();
   assert.equal(writes.length, 2); assert.equal(keeps(), 1, '再次保存不重复提交保留'); assert.equal(writes[1].chart.judgeLineList[0].numOfNotes, 2, '再次保存不丢音符');
+});
+
+test('手动保存前草稿被编辑过也一样：save() 把编辑过的草稿全部转正式再写入，写出的是一个不带 isFake 的正式音符', async () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: 0 }, { seconds: .5 }, { seconds: 1 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });
+  editDraft(session);
+  const { save, writes, notices, keeps } = await saveSandbox(session, onsets);
+  await save();
+  const saved = writes[0].chart.judgeLineList[0];
+  // 修复前只有没编辑过的那个被转正，另外 2 个以 isFake: 1 写进了工程。
+  assert.equal(saved.numOfNotes, 3); assert.equal(saved.notes.every(note => Number(note.isFake) !== 1 && note.alpha === 255 && note.color === undefined), true, '写出的是正式音符');
+  assert.deepEqual(saved.notes.map(note => [note.positionX, note.type, beatValue(note.startTime)]), draftNotes(session).map(note => [note.positionX, note.type, beatValue(note.startTime)]));
+  assert.deepEqual(notices[0], [t('audio-noteforge.s7e3d9b1', { p0: 3 }), 'success']); assert.equal(keeps(), 1);
+  assert.equal(onsets.draft, null); assert.equal(session.history.dirty, false);
 });
 
 test('原生模型只在完整上传后运行，复用并验证磁盘缓存，取消清理上传且IPC拒绝越权', async context => {

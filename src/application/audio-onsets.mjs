@@ -15,31 +15,44 @@ import { t } from '../i18n.mjs';
 const sameBeat = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => Number(value) === Number(right[index]));
 const draftColor = note => Array.isArray(note.color) && note.color[0] === 255 && note.color[1] === 170 && note.color[2] === 70;
 const isDraftNote = note => Number(note.isFake) === 1 && draftColor(note);
-// 认草稿音符先看对象身份：草稿记录用 WeakSet 记住落谱时的音符对象，撤销/重做换回的历史快照持有的正是同一批对象，
-// 不受值有没有变化影响；对象被整体克隆（联机、大谱等）后身份丢失，再退到按值匹配。两条路都要求仍是 isFake。
-const takeDraftNote = (note, draft, wanted) => {
-  if (Number(note?.isFake) !== 1) return false;
-  if (draft.live?.has(note)) return true;
-  if (!isDraftNote(note)) return false;
-  const index = wanted.findIndex(snap => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime));
-  if (index < 0) return false;
-  wanted.splice(index, 1); return true;
-};
-// 多份草稿记录里找当前在谱面上的那份：按对象身份命中最多的优先；身份一个都没命中（对象被整体克隆过）再退到按值命中的最后一份。
-const pickDraft = (records, chart) => {
-  let identified = null, hits = 0, matched = null;
-  for (const record of records) {
-    const line = chart?.judgeLineList?.[record.lineIndex]; if (!line?.notes?.length) continue;
-    const wanted = record.notes.slice(); let live = 0, value = 0;
-    for (const note of line.notes) { if (record.live.has(note)) { if (Number(note.isFake) === 1) live++; } else if (takeDraftNote(note, record, wanted)) value++; }
-    if (live > hits) { hits = live; identified = record; }
-    if (live + value > 0) matched = record;
+// 草稿标记挂在 Symbol 键上，值是草稿记录：拖动、改键型、镜像、批量编辑都是 { ...note } 展开，标记原样跟着走，撤销/重做换回的历史快照也带着；
+// 而 structuredClone 和 JSON 一律丢弃 Symbol 键，标记不可能被写进谱面文件。
+const DRAFT = Symbol('noteforge-draft');
+const snapshot = note => ({ startTime: [...note.startTime], endTime: [...note.endTime], positionX: note.positionX, type: note.type });
+const matches = (note, snap) => Number(note.type) === snap.type && Math.abs(Number(note.positionX) - Number(snap.positionX)) < 1e-6 && sameBeat(note.startTime, snap.startTime);
+// 这条判定线里属于草稿记录 record 的音符（marked：带标记；value：与落谱时的值快照一致；members：全部成员）。
+// 强命中 = 带标记（编辑过也认得出）或值没变（对象被整体克隆、标记丢了之后的兜底）。草稿确实在这条线上时——有强命中，或它是跨本次谱面变化
+// 延续下来的当前草稿（continued）——线上其余橙色假音符也一并算草稿：标记和值都没能留下的（复制粘贴出来的副本、克隆后又编辑过的）靠这一步收住。
+// 落谱前就在这条线上的同色假音符是用户自己的（记在 own 里），不算。草稿不在这条线上时返回 null。
+const draftMembers = (record, notes, continued = false) => {
+  if (!record || !Array.isArray(notes)) return null;
+  const wanted = record.notes.slice(), members = new Set(); let marked = 0, value = 0;
+  for (const note of notes) {
+    if (Number(note?.isFake) !== 1) continue;
+    if (note[DRAFT] === record) { marked++; members.add(note); continue; }
+    if (!isDraftNote(note) || record.own.some(snap => matches(note, snap))) continue;
+    const index = wanted.findIndex(snap => matches(note, snap));
+    if (index < 0) { members.add(note); continue; }
+    wanted.splice(index, 1); value++; members.add(note);
   }
-  return identified ?? matched;
+  if (!members.size || !marked && !value && !continued) return null;
+  return { marked, value, members };
+};
+// 多份草稿记录里找当前在谱面上的那份。各记录只看自己那条线，不会认到别的线上。带标记的命中最多者优先（标记只属于这一份记录）；
+// 其次的次序：值命中多者优先，再是延续下来的当前草稿，完全并列时后登记的优先。
+const outranks = (rank, best) => rank[0] !== best[0] ? rank[0] > best[0] : rank[1] !== best[1] ? rank[1] > best[1] : rank[2] >= best[2];
+const pickDraft = (records, chart, lineOf, current) => {
+  let best = null;
+  for (const record of records) {
+    const found = draftMembers(record, chart?.judgeLineList?.[lineOf(record)]?.notes, record === current); if (!found) continue;
+    const rank = [found.marked, found.value, record === current ? 1 : 0];
+    if (!best || outranks(rank, best.rank)) best = { record, rank };
+  }
+  return best?.record ?? null;
 };
 
 export class AudioOnsets extends EventTarget {
-  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; this.drafts = new WeakMap(); this.watched = new WeakSet(); this.settling = false; }
+  constructor({ detector = new LocalOnsetDetector(), mapper = new LocalAudioMapper(), noteforge = new LocalNoteforge(), getTiming, getSession, getGrid } = {}) { super(); this.detector = detector; this.mapper = mapper; this.noteforge = noteforge; this.getTiming = getTiming; this.getSession = getSession; this.getGrid = getGrid; this.options = { ...MAPPER_DEFAULTS, ...NOTEFORGE_DEFAULTS, detector: mapper.bridge ? 'mapper' : detector.bridge ? 'ddc' : 'flux', minConfidence: detector.bridge ? .15 : .35, minGap: mapper.bridge ? .02 : .08, device: 'auto' }; this.cache = new WeakMap(); this.generation = 0; this.drafts = new WeakMap(); this.draftLines = new WeakMap(); this.watched = new WeakSet(); this.settling = false; }
   changed() { this.dispatchEvent(new Event('change')); }
   configure(options) {
     const merged = { ...this.options, ...options }; const next = validateNoteforgeSettings(merged); if (options.detector && options.detector !== this.options.detector && options.minConfidence === undefined) next.minConfidence = options.detector === 'ddc' ? .15 : .35;
@@ -113,16 +126,34 @@ export class AudioOnsets extends EventTarget {
     session.addEventListener('change', () => {
       const chart = session.chart; if (chart === seen) return; seen = chart;
       if (this.settling || (this.draft && this.draft.session !== session)) return;
-      const found = pickDraft(this.drafts.get(session) ?? [], chart);
+      const found = pickDraft(this.drafts.get(session) ?? [], chart, record => this.draftLine(record, chart), this.draft);
       if (found === this.draft) return;
       this.draft = found; this.preview = null; this.changed();
     });
   }
-  // 草稿只在生成它的那个谱面会话里有效，换谱后不能拿旧坐标去改新谱。live 记住音符对象本身，notes 是值快照。
-  draftState(session, lineIndex, added) { return { session, lineIndex, live: new WeakSet(added), notes: added.map(note => ({ startTime: [...note.startTime], endTime: [...note.endTime], positionX: note.positionX, type: note.type })) }; }
-  // 落谱提交。草稿记录先登记再提交：提交链路不克隆音符对象，所以之后撤销回来仍能凭对象身份认出草稿。
+  // 草稿所在判定线的下标。落谱之后增删线、调顺序会让登记的下标失效，所以凭带标记的草稿音符在整张谱面里重新定位；
+  // 按谱面对象缓存，一张谱面只扫一遍（一个标记都没有的克隆谱面也记下空结果）。
+  draftLine(record, chart) {
+    let found = chart && typeof chart === 'object' ? this.draftLines.get(chart) : undefined;
+    if (!found) {
+      found = new Map();
+      chart?.judgeLineList?.forEach((line, index) => line?.notes?.forEach(note => { const owner = note?.[DRAFT]; if (owner && (index === owner.lineIndex || !found.has(owner))) found.set(owner, index); }));
+      if (chart && typeof chart === 'object') this.draftLines.set(chart, found);
+    }
+    return found.get(record) ?? record.lineIndex;
+  }
+  // 草稿只在生成它的那个谱面会话里有效，换谱后不能拿旧坐标去改新谱。notes 是落谱时的值快照；音符对象本身挂上标记（见 DRAFT）。
+  draftState(session, lineIndex, added, chart) {
+    const fresh = new Set(added);
+    const record = { session, lineIndex, notes: added.map(snapshot),
+      // 落谱前这条线上已有的橙色假音符是用户自己的：记下值快照，之后不当作草稿转正或删除。
+      own: chart.judgeLineList[lineIndex].notes.filter(note => isDraftNote(note) && !fresh.has(note)).map(snapshot) };
+    for (const note of added) note[DRAFT] = record;
+    return record;
+  }
+  // 落谱提交。草稿记录先登记再提交：提交链路不克隆音符对象，所以之后撤销回来仍能凭标记认出草稿。
   commitPlaced(session, target, placed, draft) {
-    const record = draft ? this.draftState(session, target, placed.added) : null;
+    const record = draft ? this.draftState(session, target, placed.added, placed.chart) : null;
     if (record) this.remember(session, record);
     session.commit(draft ? t('audio-noteforge.s9a4c2e7') : t('audio-noteforge.s4d8a1c5'), placed.chart);
     if (record) this.draft = record;
@@ -179,16 +210,17 @@ export class AudioOnsets extends EventTarget {
     this.commitPlaced(session, target, result, draft);
     return { added: result.count, skipped: candidates - result.count, candidates };
   }
-  // 保留/放弃先克隆谱面再改；认音符时用克隆前对应的原对象（source[index]），这样对象身份也能用上。
+  // 保留/放弃先克隆谱面再改；认音符时用克隆前对应的原对象（source[index]），这样标记也能用上。
   keepDraft() {
     return this.settled(() => {
       const draft = this.draft, session = this.getSession?.();
       if (!draft) throw Error(t('audio-noteforge.s6c2b8e1'));
       if (!session) throw Error(t('audio-noteforge.s5c3e7b1'));
       if (draft.session && draft.session !== session) { this.draft = null; this.preview = null; this.changed(); throw Error(t('audio-noteforge.s4c7a2e1')); }
-      const chart = structuredClone(session.chart), line = chart.judgeLineList?.[draft.lineIndex], source = session.chart.judgeLineList?.[draft.lineIndex]?.notes, wanted = draft.notes.slice(); let kept = 0;
+      const lineIndex = this.draftLine(draft, session.chart), chart = structuredClone(session.chart), line = chart.judgeLineList?.[lineIndex], source = session.chart.judgeLineList?.[lineIndex]?.notes;
+      const found = draftMembers(draft, source, true); let kept = 0;
       if (line?.notes) line.notes.forEach((note, index) => {
-        if (!takeDraftNote(source[index], draft, wanted)) return;
+        if (!found?.members.has(source[index])) return;
         note.isFake = 0; note.alpha = 255; if (draftColor(note)) delete note.color; kept++;
       });
       if (kept) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s4b7d1a9'), chart); }
@@ -199,8 +231,9 @@ export class AudioOnsets extends EventTarget {
     return this.settled(() => {
       const draft = this.draft, session = this.getSession?.(); let removed = 0;
       if (draft && session?.chart && (!draft.session || draft.session === session)) {
-        const chart = structuredClone(session.chart), line = chart.judgeLineList?.[draft.lineIndex], source = session.chart.judgeLineList?.[draft.lineIndex]?.notes, wanted = draft.notes.slice();
-        if (line?.notes) line.notes = line.notes.filter((note, index) => { if (!takeDraftNote(source[index], draft, wanted)) return true; removed++; return false; });
+        const lineIndex = this.draftLine(draft, session.chart), chart = structuredClone(session.chart), line = chart.judgeLineList?.[lineIndex], source = session.chart.judgeLineList?.[lineIndex]?.notes;
+        const found = draftMembers(draft, source, true);
+        if (line?.notes) line.notes = line.notes.filter((note, index) => { if (!found?.members.has(source[index])) return true; removed++; return false; });
         if (removed) { line.numOfNotes = line.notes.length; session.commit(t('audio-noteforge.s2e8c4b6'), chart); }
       }
       this.draft = null; this.preview = null; this.changed(); return removed;
@@ -213,11 +246,11 @@ export class AudioOnsets extends EventTarget {
     if (!chart?.judgeLineList || !records?.length) return chart;
     const judgeLineList = chart.judgeLineList.slice(); let removed = 0;
     for (const record of records) {
-      const line = judgeLineList[record.lineIndex]; if (!line?.notes?.length) continue;
-      const wanted = record.notes.slice(); let dropped = 0;
-      const notes = line.notes.filter(note => { if (!takeDraftNote(note, record, wanted)) return true; dropped++; return false; });
-      if (!dropped) continue;
-      judgeLineList[record.lineIndex] = { ...line, notes, numOfNotes: notes.length }; removed += dropped;
+      const lineIndex = this.draftLine(record, chart), line = judgeLineList[lineIndex]; if (!line?.notes?.length) continue;
+      const found = draftMembers(record, line.notes, record === this.draft); if (!found) continue;
+      const notes = line.notes.filter(note => !found.members.has(note));
+      if (notes.length === line.notes.length) continue;
+      judgeLineList[lineIndex] = { ...line, notes, numOfNotes: notes.length }; removed += line.notes.length - notes.length;
     }
     return removed ? { ...chart, judgeLineList } : chart;
   }

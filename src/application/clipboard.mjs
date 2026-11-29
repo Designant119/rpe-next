@@ -1,4 +1,5 @@
 import { beatValue } from '../core/beat.mjs';
+import { cloneNote } from '../core/chart.mjs';
 import { alignShaderParameters } from '../core/shader-events.mjs';
 import { chartWithEventLists, eventKey, eventList, eventListAt } from './event-commands.mjs';
 import { captureSelection, commitSelectionEdit, shiftedTime } from './batch-edit.mjs';
@@ -12,7 +13,7 @@ export function copyObjects(session) {
   if (session.xyBinding === true && snapshot.events.length) snapshot.events = expandXyEntries(session.chart, session.eventLayer, snapshot.events);
   const count = snapshot.notes.reduce((sum,entry)=>sum+(session.largeDocument?session.largeDocument.quantity(entry.note):1),0) + snapshot.events.length;
   if (!count) return 0;
-  session.clipboard = structuredClone(snapshot.notes.map(entry => session.largeDocument ? session.largeDocument.copyNote(entry.note) : entry.note));
+  session.clipboard = snapshot.notes.map(entry => session.largeDocument ? session.largeDocument.copyNote(entry.note) : cloneNote(entry.note));
   session.clipboardNoteLines = snapshot.notes.map(entry => Number.isInteger(entry.lineIndex) ? entry.lineIndex : session.lineIndex);
   session.eventClipboard = structuredClone(snapshot.events.map(({ type, event }) => ({ type, event })));
   session.eventClipboardLines = snapshot.events.map(entry => Number.isInteger(entry.lineIndex) ? entry.lineIndex : session.lineIndex);
@@ -108,7 +109,8 @@ export function pasteObjects(session, beat, options) {
     if (!session.largeDocument) throw Error('请在原超大谱工程中粘贴此选区');
     return session.largeDocument.pasteSelected(beat, options);
   }
-  const projected = structuredClone(projectClipboard(session, beat, options));
+  // 音符带着 Symbol 标记进谱面（见 cloneNote），事件照旧深克隆：原时间粘贴时投影出来的就是剪贴板里的对象本身，不能直接进谱面。
+  const projection = projectClipboard(session, beat, options), projected = { ...projection, notes: projection.notes.map(cloneNote), events: structuredClone(projection.events) };
   if (!session.largeDocument) for (const note of projected.notes) {
     if (note._rpenLargeCopies > 1) throw Error('普通谱面暂不支持粘贴重合音符组。请在超大谱工程中粘贴，或将处理数量设为 1 后重新复制。');
     delete note._rpenLargeRef; delete note._rpenLargeCopies;

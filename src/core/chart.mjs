@@ -44,6 +44,14 @@ export function createNote(type, beat, positionX, endBeat = beat + 1) {
     above: 1, isFake: 0, speed: 1, size: 1, yOffset: 0, visibleTime: 999999, alpha: 255 };
 }
 
+// structuredClone 不带 Symbol 键。音符在编辑器里换新对象（移线、复制粘贴、插入）时要把它挂的 Symbol 标记一起带过去——
+// 比如 NoteForge 草稿的记录标记；JSON 和谱面文件里照旧不会有它。
+export function cloneNote(note) {
+  const copy = structuredClone(note);
+  for (const key of Object.getOwnPropertySymbols(note)) copy[key] = note[key];
+  return copy;
+}
+
 export function parseChart(text) {
   let chart;
   try { chart = JSON.parse(text.replace(/^\uFEFF/, '')); }

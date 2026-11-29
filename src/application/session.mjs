@@ -1,6 +1,6 @@
 import { History } from './history.mjs';
 import { integerChartAlpha } from '../core/alpha-values.mjs';
-import { createChart } from '../core/chart.mjs';
+import { cloneNote, createChart } from '../core/chart.mjs';
 import { beatValue, fromNumber } from '../core/beat.mjs';
 import { selectionState, sameSelection, remapSelection, restoreSelection } from './selection-history.mjs';
 import { emitModHook } from '../core/mod-hooks.mjs';
@@ -171,7 +171,7 @@ export class EditorSession extends EventTarget {
     const existing = lines[lineIndex]?.notes ?? [];
     const first = existing.length;
     if (!lines[lineIndex]) return false;
-    lines[lineIndex] = { ...lines[lineIndex], notes: [...existing, ...structuredClone(notes)], numOfNotes: first + notes.length };
+    lines[lineIndex] = { ...lines[lineIndex], notes: [...existing, ...notes.map(cloneNote)], numOfNotes: first + notes.length };
     selected = notes.map((note, offset) => first + offset);
     if (this.multiLineActive && this.multiLineMode === 'notes') {
       this.multiLineSelection.clear();
@@ -251,7 +251,7 @@ export class EditorSession extends EventTarget {
       const target = lines[targetLineIndex]; if (!target) return;
       const targetNotes = [...(target.notes ?? [])];
       const selectedIndices = new Set((selectedByLine.get(targetLineIndex) ?? []).map(entry => entry.index));
-      for (const entry of moving) { selectedIndices.add(targetNotes.length); targetNotes.push(structuredClone(entry.note)); }
+      for (const entry of moving) { selectedIndices.add(targetNotes.length); targetNotes.push(cloneNote(entry.note)); }
       lines[targetLineIndex] = { ...target, notes: targetNotes, numOfNotes: targetNotes.length };
       this.multiLineSelection = new Map([[targetLineIndex, selectedIndices]]);
       this.selection = targetLineIndex === this.lineIndex ? new Set(selectedIndices) : new Set();
@@ -265,7 +265,7 @@ export class EditorSession extends EventTarget {
     const target = lines[targetLineIndex];
     const moving = source.notes.filter((note, index) => this.selection.has(index));
     const remaining = source.notes.filter((note, index) => !this.selection.has(index));
-    const targetNotes = [...(target.notes ?? []), ...structuredClone(moving)];
+    const targetNotes = [...(target.notes ?? []), ...moving.map(cloneNote)];
     lines[this.lineIndex] = { ...source, notes: remaining, numOfNotes: remaining.length };
     lines[targetLineIndex] = { ...target, notes: targetNotes, numOfNotes: targetNotes.length };
     this.lineIndex = targetLineIndex;
@@ -274,14 +274,14 @@ export class EditorSession extends EventTarget {
     this.commit(t('session.s060c482'), { ...this.chart, judgeLineList: lines }, beforeSelection);
   }
 
-  copy() { this.clipboard = structuredClone(this.notes.filter((note, index) => this.selection.has(index)).map(note => this.largeDocument ? this.largeDocument.copyNote(note) : note)); }
+  copy() { this.clipboard = this.notes.filter((note, index) => this.selection.has(index)).map(note => this.largeDocument ? this.largeDocument.copyNote(note) : cloneNote(note)); }
 
   paste(beat, mirror = false, keepTime = false) {
     if (!this.clipboard.length) return;
     if (!this.largeDocument && this.clipboard.some(note => note._rpenLargeCopies > 1)) throw Error('请在超大谱工程中粘贴重合音符组，或只复制一个音符。');
     const earliest = this.clipboard.reduce((minimum, note) => Math.min(minimum, beatValue(note.startTime)), Infinity);
     const delta = keepTime ? 0 : beat - earliest;
-    this.insertNotes(this.clipboard.map(note => ({ ...structuredClone(note),
+    this.insertNotes(this.clipboard.map(note => ({ ...cloneNote(note),
       positionX: note.positionX * (mirror ? -1 : 1),
       startTime: delta === 0 ? [...note.startTime] : fromNumber(beatValue(note.startTime) + delta),
       endTime: delta === 0 ? [...note.endTime] : fromNumber(beatValue(note.endTime) + delta),

@@ -21,6 +21,7 @@ import { LargeChartEditor } from '../src/application/large-chart-editor.mjs';
 import { beatValue, fromNumber } from '../src/core/beat.mjs';
 import { applyBatchAction, nudgeSelection } from '../src/application/batch-edit.mjs';
 import { deleteLine, reorderLine } from '../src/application/line-commands.mjs';
+import { copyObjects, cutObjects, pasteObjects } from '../src/application/clipboard.mjs';
 import { agentTapNotes } from '../src/core/agent-chart.mjs';
 import { serializeChart } from '../src/core/chart.mjs';
 import { readZip } from '../src/platform/archive.mjs';
@@ -679,14 +680,18 @@ class FakeElement {
   close() { this.open = false; }
 }
 const descendants = root => [root, ...root.children.flatMap(descendants)];
+// 假 DOM 全文件共用一份：dialog.mjs 加载时就把 #modal 等节点缓存成模块变量，换一份节点它就找不到了，第二次 exportSandbox 必须复用同一批。
+const exportNodes = new Map();
+const exportDom = { createElement: tag => new FakeElement(tag), querySelector: selector => { if (!exportNodes.has(selector)) exportNodes.set(selector, new FakeElement(selector)); return exportNodes.get(selector); } };
+const exportOriginals = { document: globalThis.document, Option: globalThis.Option, rpenChartExport: globalThis.rpenChartExport };
 // 导出入口（顶栏 #export、工程冲突对话框的“导出 PEZ”）和它们用到的草稿 helper 从 app.mjs 源码抽进沙箱，配上真实的 EditorSession / AudioOnsets
 // 和真实的 showExportDialog；产物经 rpenChartExport 截获后解包。exportAs 打开对话框、选格式、点“导出”，返回写出的谱面文本和解析结果。
 const exportSandbox = async (context, session, onsets) => {
-  const nodes = new Map(), previous = { document: globalThis.document, Option: globalThis.Option, rpenChartExport: globalThis.rpenChartExport };
-  globalThis.document = { createElement: tag => new FakeElement(tag), querySelector: selector => { if (!nodes.has(selector)) nodes.set(selector, new FakeElement(selector)); return nodes.get(selector); } };
+  globalThis.document = exportDom;
   globalThis.Option = class extends FakeElement { constructor(text, value) { super('option'); this.textContent = text; this.value = value; } };
   const saved = []; globalThis.rpenChartExport = { version: 1, save: async (name, bytes) => { saved.push({ name, bytes: new Uint8Array(bytes) }); return { ok: true, result: name }; } };
-  context.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+  // 每次调用都登记一次还原，还原成的是同一份原始全局，先后顺序无所谓。
+  context.after(() => { for (const [key, value] of Object.entries(exportOriginals)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
   const { showExportDialog } = await import('../src/ui/export-dialog.mjs');
   const source = await readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8'), lines = source.split('\n');
   const helpers = source.slice(source.indexOf('function keepDrafts() {'), source.indexOf('function save() {'));
@@ -697,9 +702,9 @@ const exportSandbox = async (context, session, onsets) => {
     fileOptions: () => ({ editTime: () => 0 }), noteExternalBackup: () => {}, storagePanel: { refresh: async () => {} }, listen: (_selector, callback) => { exportButton = callback; } };
   const { conflictExport, chartForExport } = runInNewContext('(() => {' + helpers + exportLine + '\nreturn { conflictExport: ' + conflictLine.slice(conflictLine.indexOf('() => showExportDialog('), conflictLine.lastIndexOf(')],') + 1) + ', chartForExport };\n})()', sandbox);
   const exportAs = async (open, format) => {
-    open(); descendants(nodes.get('#modal-content')).find(node => node.tag === 'select').value = format;
-    await nodes.get('#modal-apply').onclick();
-    assert.equal(nodes.get('#modal-error').textContent, '', '导出对话框不应报错');
+    open(); descendants(exportNodes.get('#modal-content')).find(node => node.tag === 'select').value = format;
+    await exportNodes.get('#modal-apply').onclick();
+    assert.equal(exportNodes.get('#modal-error').textContent, '', '导出对话框不应报错');
     const { name, bytes } = saved.at(-1), text = new TextDecoder().decode(name.endsWith('.pez') ? (await readZip(bytes)).get('chart.json') : bytes);
     return { name, text, chart: JSON.parse(text) };
   };
@@ -735,6 +740,79 @@ test('导出与手动保存同一套草稿语义：落草稿后不点保留直�
   const plain = await exportAs(conflictExport, 'rpe:json');
   assert.equal(keeps(), 2); assert.equal(notices.length, 2); assert.equal(plain.chart.judgeLineList[0].notes.length, 5);
   assert.equal((await exportAs(() => showExportDialog(session.chart, new Map(), 'chart.json', () => {}), 'next:json')).chart.judgeLineList[0].notes.length, 5);
+});
+
+// 跨线夹具：草稿落在第 1 条线。两条线上都有用户自己的同色假音符——源线的 50 和目标线的 60 落谱前就在，目标线的 70 是落谱之后才放的——
+// 都不能被移过去的草稿连带转正、删除或从快照里滤掉。放完 70 再移动，own 才有机会记下它。
+const crossLineFixture = move => {
+  const session = new EditorSession(); session.addLine(); session.selectLine(1);
+  session.insertNotes([ownFake(session, 0, 60)]); session.selection.clear(); session.selectLine(0);
+  session.insertNotes([ownFake(session, 0, 50)]); session.selection.clear();
+  const onsets = new AudioOnsets({ getSession: () => session });
+  onsets.applyPeaks([{ seconds: .5 }, { seconds: 1 }, { seconds: 1.5 }], { lineIndex: 0, xs: [100, 200, 300], draft: true });
+  session.selectLine(1); session.insertNotes([ownFake(session, 0, 70)]); session.selection.clear(); session.selectLine(0);
+  move(session); return { session, onsets };
+};
+const draftIndices = session => new Set(session.chart.judgeLineList[0].notes.flatMap((note, index) => [100, 200, 300].includes(note.positionX) ? [index] : []));
+// 各线音符的 [x, 是否假音符]。刚移过去：草稿在目标线上（复制时源线也留着）仍是假音符；保留（保存、导出等效保留）：草稿转正；放弃：草稿消失。
+// 用户自己的 50 / 60 / 70 在每种结局里都是假音符。
+const shapeOf = chart => chart.judgeLineList.map(line => line.notes.map(note => [note.positionX, isFake(note)]));
+const drafts = fake => [[100, fake], [200, fake], [300, fake]];
+const movedShape = copied => [[[50, true], ...(copied ? drafts(true) : [])], [[60, true], [70, true], ...drafts(true)]];
+const keptShape = copied => [[[50, true], ...(copied ? drafts(false) : [])], [[60, true], [70, true], ...drafts(false)]];
+const discardedShape = [[[50, true]], [[60, true], [70, true]]];
+const ownIntact = chart => chart.judgeLineList.flatMap(line => line.notes).filter(note => [50, 60, 70].includes(note.positionX))
+  .every(note => isFake(note) && note.alpha === 128 && note.color.join() === '255,170,70');
+
+test('草稿跨线后仍是草稿：单线移线、多线移线、复制/剪切粘贴到另一条线之后，保留、放弃、保存、导出都不留 isFake，两条线上用户自己的同色假音符原样', async context => {
+  const paths = [
+    ['单线模式移线', false, session => { session.selection = draftIndices(session); session.moveSelectionToLine(1); }],
+    ['多线模式移线', false, session => { session.setMultiLineEnabled(true); session.addMultiLine(1); session.multiLineSelection = new Map([[0, draftIndices(session)]]); session.selection = draftIndices(session); session.moveSelectionToLine(1); }],
+    ['复制粘贴到另一条线', true, session => { session.selection = draftIndices(session); copyObjects(session); session.selection.clear(); pasteObjects(session, 4, { targetLineIndex: 1 }); }],
+    ['剪切粘贴到另一条线', false, session => { session.selection = draftIndices(session); cutObjects(session); pasteObjects(session, 4, { targetLineIndex: 1 }); }],
+    // Agent 改谱等路径整谱 structuredClone 之后再移线：标记已经丢了，凭值快照到目标线上找回来。
+    ['整谱克隆后移线', false, session => { session.commit('clone', structuredClone(session.chart)); session.selection = draftIndices(session); session.moveSelectionToLine(1); }],
+  ];
+  for (const [name, copied, move] of paths) {
+    const placed = () => crossLineFixture(move), count = copied ? 6 : 3;
+    // 移动之后草稿入口还在，记录认到了目标线上的音符；保存快照两条线都不剩草稿，用户自己的假音符留着，谱面本身没动。
+    const { session, onsets } = placed();
+    assert.ok(onsets.draft, name + '：草稿入口不应消失'); assert.deepEqual(shapeOf(onsets.chartWithoutDraft(session.chart)), discardedShape, name + '：快照滤掉两条线上的草稿');
+    assert.deepEqual(shapeOf(session.chart), movedShape(copied), name + '：滤快照不改谱面');
+    // 保留：目标线上的草稿全部转正，用户自己的假音符不动。
+    const kept = placed(); assert.equal(kept.onsets.keepDraft(), count, name); assert.deepEqual(shapeOf(kept.session.chart), keptShape(copied), name + '：保留');
+    assert.ok(ownIntact(kept.session.chart), name + '：保留不动用户自己的假音符'); assert.equal(kept.onsets.draft, null);
+    assert.equal(kept.onsets.chartWithoutDraft(kept.session.chart), kept.session.chart, name + '：保留后没有可滤的');
+    // 放弃：目标线（复制时连源线）上的草稿全部删除，用户自己的假音符不动。
+    const discarded = placed(); assert.equal(discarded.onsets.discardDraft(), count, name); assert.deepEqual(shapeOf(discarded.session.chart), discardedShape, name + '：放弃');
+    assert.ok(ownIntact(discarded.session.chart), name + '：放弃不动用户自己的假音符'); assert.equal(discarded.onsets.draft, null);
+    // 手动保存：写进工程的是转正后的音符，源线和目标线都没有 isFake 草稿。
+    const saved = placed(), { save, writes } = await saveSandbox(saved.session, saved.onsets); await save();
+    assert.deepEqual(shapeOf(writes[0].chart), keptShape(copied), name + '：保存写出的谱面'); assert.deepEqual(shapeOf(saved.session.chart), keptShape(copied), name + '：保存后的谱面');
+    assert.ok(ownIntact(writes[0].chart), name + '：保存不动用户自己的假音符'); assert.equal(saved.onsets.draft, null);
+    // 导出：四种格式都等效保留。
+    const exported = placed(), { exportAs, exportButton } = await exportSandbox(context, exported.session, exported.onsets);
+    for (const format of ['next:json', 'next:pez', 'rpe:json', 'rpe:pez']) {
+      const { chart } = await exportAs(exportButton, format);
+      assert.deepEqual(shapeOf(chart), keptShape(copied), `${name}：导出 ${format}`);
+      assert.ok(ownIntact(chart), `${name}：导出 ${format} 不动用户自己的假音符`);
+    }
+    assert.deepEqual(shapeOf(exported.session.chart), keptShape(copied), name + '：导出后的谱面'); assert.equal(exported.onsets.draft, null);
+  }
+});
+
+test('已结束的草稿记录不在别的线上按值认假音符：之后在别的线上放的同色假音符不被滤掉，草稿入口也不复活；落谱前在别的线上的同色假音符也不会被按值认走', () => {
+  const session = new EditorSession(), onsets = new AudioOnsets({ getSession: () => session });
+  session.addLine(); session.selectLine(0);
+  // 落谱前第 2 条线上就有和草稿同拍同 x 的假音符：草稿没落在这条线上，own 只记落谱那条线的旧口径会漏掉它。
+  session.selectLine(1); session.insertNotes([ownFake(session, 1, 100)]); session.selection.clear(); session.selectLine(0);
+  onsets.applyPeaks([{ seconds: .5 }], { lineIndex: 0, xs: [100], draft: true });
+  assert.deepEqual(shapeOf(onsets.chartWithoutDraft(session.chart)), [[], [[100, true]]], '快照只滤第 1 条线上的草稿');
+  assert.equal(onsets.keepDraft(), 1); assert.equal(onsets.draft, null);
+  // 草稿已结束：第 2 条线上再放一个和快照同值的假音符，不能被当成草稿。
+  session.selectLine(1); session.insertNotes([ownFake(session, 1, 200)]); session.selection.clear();
+  assert.equal(onsets.draft, null, '已结束的草稿不复活'); assert.equal(onsets.chartWithoutDraft(session.chart), session.chart, '别的线上的同值假音符不被滤掉');
+  assert.equal(isFake(session.chart.judgeLineList[1].notes[1]), true);
 });
 
 // 联机夹具：房间里的成员各持真实的 EditorSession / AudioOnsets / CollaborationClient，只把传输层换成内存里的中继。

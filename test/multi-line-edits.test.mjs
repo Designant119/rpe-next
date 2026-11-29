@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createChart, createLine, createNote, createEvent } from '../src/core/chart.mjs';
+import { createChart, createLine, createNote, createEvent, serializeChart } from '../src/core/chart.mjs';
 import { EditorSession } from '../src/application/session.mjs';
+import { copyObjects, pasteObjects } from '../src/application/clipboard.mjs';
 import { captureSelection, commitSelectionEdit, editCapturedSelection, nudgeSelection } from '../src/application/batch-edit.mjs';
 import { previewMultiEdit, previewEventClones } from '../src/application/multi-edit.mjs';
 import { MultiEditPanel } from '../src/ui/multi-edit.mjs';
@@ -118,4 +119,27 @@ test('多线属性移到指定线时保留目标线上已有选择，只选中�
   assert.deepEqual(selectedTags(session, 'notes'), ['0:0', '0:2', '2:0', '2:2', '3:0', '3:2']);
   const after = session.chart; session.moveSelectionToLine(2); assert.equal(session.chart, after);
   session.travel('undo'); assert.equal(session.chart, before);
+});
+
+test('音符在编辑器里换新对象时带着 Symbol 键上的标记：移线（单线/多线）、复制粘贴、直接插入都不丢，序列化照旧不带', () => {
+  const mark = Symbol('note-mark'), tagged = note => Object.getOwnPropertySymbols(note).length === 1 && note[mark] === 'kept';
+  const build = () => {
+    const session = new EditorSession();
+    session.chart.judgeLineList[0].notes = [0, 1].map(index => { const note = { ...createNote(1, index, index * 100) }; note[mark] = 'kept'; return note; });
+    session.addLine(); session.selectLine(0); return session;
+  };
+  const onTarget = session => { assert.deepEqual(session.chart.judgeLineList.map(line => line.notes.length), [0, 2]); assert.ok(session.chart.judgeLineList[1].notes.every(tagged)); };
+  // 修复前 moveSelectionToLine 用 structuredClone 搬音符，标记全丢；谱面编辑器靠它认 NoteForge 草稿。
+  const single = build(); single.selection = new Set([0, 1]); single.moveSelectionToLine(1); onTarget(single);
+  const multi = build(); multi.setMultiLineEnabled(true); multi.addMultiLine(1); multi.multiLineSelection = new Map([[0, new Set([0, 1])]]); multi.selection = new Set([0, 1]);
+  multi.moveSelectionToLine(1); onTarget(multi);
+  // 复制粘贴的两条路径：会话剪贴板（copy/paste）和编辑器剪贴板（copyObjects/pasteObjects，原时间粘贴时投影出来的就是剪贴板里的对象本身）。
+  for (const paste of [session => { session.copy(); session.selectLine(1); session.paste(0); }, session => { copyObjects(session); session.selection.clear(); pasteObjects(session, 0, { targetLineIndex: 1 }); }]) {
+    const session = build(); session.selection = new Set([0, 1]); paste(session);
+    assert.equal(session.chart.judgeLineList[0].notes.length, 2); assert.equal(session.chart.judgeLineList[1].notes.length, 2);
+    assert.ok(session.chart.judgeLineList[1].notes.every(tagged)); assert.notEqual(session.chart.judgeLineList[1].notes[0], session.chart.judgeLineList[0].notes[0]);
+  }
+  const inserted = build(); inserted.insertNotesAt(1, [inserted.chart.judgeLineList[0].notes[0], createNote(1, 5, 500)]);
+  assert.ok(tagged(inserted.chart.judgeLineList[1].notes[0])); assert.equal(Object.getOwnPropertySymbols(inserted.chart.judgeLineList[1].notes[1]).length, 0, '直接插入的新音符没有标记');
+  assert.equal(serializeChart(single.chart).includes('note-mark'), false); assert.deepEqual(Object.keys(single.chart.judgeLineList[1].notes[0]), Object.keys(createNote(1, 1, 100)));
 });
